@@ -1,0 +1,1280 @@
+use rusqlite::{Connection, params};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use tokio::sync::Semaphore;
+
+#[derive(Debug, Clone)]
+pub struct SavedMedia {
+    pub id: String,
+    pub user_id: String,
+    pub tmdb_id: i64,
+    pub media_type: String,
+    pub title: String,
+    pub overview: String,
+    pub poster: String,
+    pub backdrop: String,
+    pub year: String,
+    pub rating: f64,
+    pub tags: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct SavedTorrent {
+    pub hash: String,
+    pub link: String,
+    pub title: String,
+    pub category: String,
+    pub poster: String,
+    pub data: String,
+    /// Folder holding the torrent's data on disk. Empty when the torrent is kept in memory.
+    pub cache_dir: String,
+    pub owner: Option<String>,
+    /// Whether this torrent may contact embedded trackers. False for untrusted
+    /// user additions and legacy rows unless an administrator already owned them.
+    pub allow_trackers: bool,
+}
+
+/// Torrent hashes affected by deleting a user. `removed` torrents were deleted;
+/// `detached` torrents remain and are now unowned.
+#[derive(Debug, Default)]
+pub struct UserDeletion {
+    pub removed_torrents: Vec<String>,
+    pub detached_torrents: Vec<String>,
+}
+
+fn query_hashes(
+    conn: &rusqlite::Connection,
+    sql: &str,
+    username: &str,
+) -> Result<Vec<String>, String> {
+    let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map(params![username], |r| r.get::<_, String>(0))
+        .map_err(|e| e.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())
+}
+
+pub struct Storage {
+    data_dir: PathBuf,
+    conn: Arc<Mutex<Connection>>,
+    // The connection is serialized, so only one operation should enter Tokio's
+    // blocking pool at a time. Other callers wait asynchronously instead of
+    // occupying blocking threads while the connection is busy.
+    operation_slots: Arc<Semaphore>,
+}
+
+impl Storage {
+    pub async fn new(path: &std::path::Path) -> Result<Self, String> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let conn = Connection::open(path).map_err(|e| e.to_string())?;
+        // Performance and concurrency tweaks: WAL lets readers proceed while a
+        // write is in flight, NORMAL sync is safe enough for this workload, and
+        // a busy timeout avoids spurious "database is locked" errors.
+        let _ = conn.pragma_update(None, "journal_mode", "WAL");
+        let _ = conn.pragma_update(None, "synchronous", "NORMAL");
+        let _ = conn.pragma_update(None, "busy_timeout", 5000i64);
+        let _ = conn.pragma_update(None, "temp_store", "MEMORY");
+        let _ = conn.pragma_update(None, "cache_size", -8000i64);
+        let data_dir = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."))
+            .to_path_buf();
+        let s = Self {
+            data_dir,
+            conn: Arc::new(Mutex::new(conn)),
+            operation_slots: Arc::new(Semaphore::new(1)),
+        };
+        s.init_schema().await?;
+        s.run(|conn| {
+            let _ = conn.execute(
+                "ALTER TABLE torrents ADD COLUMN refcount INTEGER NOT NULL DEFAULT 0",
+                [],
+            );
+            let _ = conn.execute(
+                "ALTER TABLE torrents ADD COLUMN cache_dir TEXT NOT NULL DEFAULT ''",
+                [],
+            );
+            let _ = conn.execute(
+                "ALTER TABLE torrents ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0",
+                [],
+            );
+            let _ = conn.execute("ALTER TABLE torrents ADD COLUMN owner TEXT", []);
+            let _ = conn.execute(
+                "ALTER TABLE torrents ADD COLUMN allow_trackers INTEGER NOT NULL DEFAULT 0",
+                [],
+            );
+            let _ = conn.execute(
+                "ALTER TABLE media_items ADD COLUMN tags TEXT NOT NULL DEFAULT ''",
+                [],
+            );
+            let _ = conn.execute(
+                "ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'user'",
+                [],
+            );
+            // Existing untrusted torrents must fail closed. Preserve tracker access
+            // only for torrents already owned by an administrator.
+            let _ = conn.execute(
+                "UPDATE torrents SET allow_trackers = 1 WHERE owner IN (SELECT username FROM users WHERE role = 'admin')",
+                [],
+            );
+            let _ = conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_media_unique ON media_items(user_id, tmdb_id, media_type)", []);
+        })
+        .await;
+        Ok(s)
+    }
+
+    /// Runs one SQLite operation on the blocking pool so the async runtime's
+    /// worker threads never wait on disk I/O. Operations still run one at a time
+    /// on the single connection.
+    async fn run<T, F>(&self, f: F) -> T
+    where
+        F: FnOnce(&mut Connection) -> T + Send + 'static,
+        T: Send + 'static,
+    {
+        // Wait asynchronously for the single connection slot before spawning.
+        // Otherwise a burst of requests can fill Tokio's shared blocking pool
+        // with tasks that are only waiting for the SQLite mutex.
+        let permit = self
+            .operation_slots
+            .clone()
+            .acquire_owned()
+            .await
+            .expect("sqlite operation semaphore is never closed");
+        let conn = Arc::clone(&self.conn);
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            let mut guard = conn.lock().unwrap_or_else(|p| p.into_inner());
+            f(&mut guard)
+        })
+        .await
+        .unwrap_or_else(|e| match e.try_into_panic() {
+            Ok(panic) => std::panic::resume_unwind(panic),
+            Err(e) => panic!("sqlite task was cancelled: {e}"),
+        })
+    }
+
+    async fn init_schema(&self) -> Result<(), String> {
+        self.run(|conn| {
+            conn.execute_batch(
+                r#"
+            CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS torrents (hash TEXT PRIMARY KEY, link TEXT NOT NULL, title TEXT NOT NULL DEFAULT '', category TEXT NOT NULL DEFAULT '', poster TEXT NOT NULL DEFAULT '', data TEXT NOT NULL DEFAULT '', saved_at INTEGER NOT NULL DEFAULT 0, refcount INTEGER NOT NULL DEFAULT 0, cache_dir TEXT NOT NULL DEFAULT '', pinned INTEGER NOT NULL DEFAULT 0, owner TEXT, allow_trackers INTEGER NOT NULL DEFAULT 0);            CREATE TABLE IF NOT EXISTS viewed (hash TEXT NOT NULL, file_index INTEGER NOT NULL, time_code REAL NOT NULL, PRIMARY KEY(hash, file_index));
+            CREATE TABLE IF NOT EXISTS users (username TEXT PRIMARY KEY, password TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'user');
+            CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, username TEXT NOT NULL, created_at INTEGER NOT NULL DEFAULT 0, expires_at INTEGER NOT NULL DEFAULT 0);
+            CREATE TABLE IF NOT EXISTS media_items (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, tmdb_id INTEGER NOT NULL, media_type TEXT NOT NULL, title TEXT NOT NULL, overview TEXT NOT NULL DEFAULT '', poster TEXT NOT NULL DEFAULT '', backdrop TEXT NOT NULL DEFAULT '', year TEXT NOT NULL DEFAULT '', rating REAL NOT NULL DEFAULT 0, tags TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL DEFAULT 0, UNIQUE(user_id, tmdb_id, media_type));
+            CREATE TABLE IF NOT EXISTS tmdb_cache (key TEXT PRIMARY KEY, body TEXT NOT NULL, fetched_at INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS torrent_links (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, media_id TEXT NOT NULL, torrent_hash TEXT NOT NULL, created_at INTEGER NOT NULL DEFAULT 0, UNIQUE(user_id, media_id, torrent_hash));
+            CREATE INDEX IF NOT EXISTS idx_torrent_links_user ON torrent_links(user_id);
+            CREATE INDEX IF NOT EXISTS idx_torrent_links_hash ON torrent_links(torrent_hash);
+            CREATE INDEX IF NOT EXISTS idx_torrent_links_media ON torrent_links(media_id);
+            CREATE INDEX IF NOT EXISTS idx_viewed_hash ON viewed(hash);
+            CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(username);
+            CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires_at);
+            CREATE INDEX IF NOT EXISTS idx_media_user ON media_items(user_id);
+            CREATE INDEX IF NOT EXISTS idx_tmdb_cache_fetched ON tmdb_cache(fetched_at);
+            "#,
+            )
+            .map_err(|e| e.to_string())
+        })
+        .await
+    }
+
+    /// Directory holding the database; used for temporary files that should
+    /// stay under the configured data root.
+    pub fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
+
+    pub async fn get_setting(&self, key: &str) -> Option<String> {
+        let key = key.to_owned();
+        self.run(move |conn| {
+            conn.query_row(
+                "SELECT value FROM settings WHERE key = ?1",
+                params![key],
+                |r| r.get(0),
+            )
+            .ok()
+        })
+        .await
+    }
+
+    pub async fn set_setting(&self, key: &str, value: &str) -> Result<(), String> {
+        let key = key.to_owned();
+        let value = value.to_owned();
+        self.run(move |conn| {
+            conn.execute(
+                "INSERT INTO settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                params![key, value],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn list_torrents(&self) -> Result<Vec<SavedTorrent>, String> {
+        self.run(|conn| {
+            let mut stmt = conn
+                .prepare("SELECT hash,link,title,category,poster,data,cache_dir,owner,allow_trackers FROM torrents")
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok(SavedTorrent {
+                        hash: r.get(0)?,
+                        link: r.get(1)?,
+                        title: r.get(2)?,
+                        category: r.get(3)?,
+                        poster: r.get(4)?,
+                        data: r.get(5)?,
+                        cache_dir: r.get(6)?,
+                        owner: r.get(7).ok(),
+                        allow_trackers: r.get::<_, i64>(8).unwrap_or(0) != 0,
+                    })
+                })
+                .map_err(|e| e.to_string())?;
+            rows.collect::<Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())
+        })
+        .await
+    }
+
+    pub async fn get_torrent(&self, hash: &str) -> Option<SavedTorrent> {
+        let hash = hash.to_owned();
+        self.run(move |conn| {
+            let mut stmt = conn
+                .prepare("SELECT hash,link,title,category,poster,data,cache_dir,owner,allow_trackers FROM torrents WHERE hash = ?1")
+                .ok()?;
+            stmt.query_row(params![hash], |r| {
+                Ok(SavedTorrent {
+                    hash: r.get(0)?,
+                    link: r.get(1)?,
+                    title: r.get(2)?,
+                    category: r.get(3)?,
+                    poster: r.get(4)?,
+                    data: r.get(5)?,
+                    cache_dir: r.get(6)?,
+                    owner: r.get(7).ok(),
+                    allow_trackers: r.get::<_, i64>(8).unwrap_or(0) != 0,
+                })
+            })
+            .ok()
+        })
+        .await
+    }
+
+    pub async fn save_torrent(&self, hash: &str, t: &SavedTorrent) -> Result<(), String> {
+        let hash = hash.to_owned();
+        let t = t.clone();
+        self.run(move |conn| {
+            conn.execute(
+                "INSERT INTO torrents(hash,link,title,category,poster,data,saved_at,cache_dir,owner,allow_trackers) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10) ON CONFLICT(hash) DO UPDATE SET link=excluded.link,title=excluded.title,category=excluded.category,poster=excluded.poster,data=excluded.data,saved_at=excluded.saved_at,cache_dir=excluded.cache_dir,owner=excluded.owner,allow_trackers=excluded.allow_trackers",
+                params![hash, t.link, t.title, t.category, t.poster, t.data, chrono_now(), t.cache_dir, t.owner, t.allow_trackers],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn delete_torrent(&self, hash: &str) -> Result<(), String> {
+        let hash = hash.to_owned();
+        self.run(move |conn| {
+            let tx = conn.transaction().map_err(|e| e.to_string())?;
+            tx.execute("DELETE FROM viewed WHERE hash = ?1", params![hash])
+                .map_err(|e| e.to_string())?;
+            tx.execute("DELETE FROM torrents WHERE hash = ?1", params![hash])
+                .map_err(|e| e.to_string())?;
+            tx.commit().map_err(|e| e.to_string())
+        })
+        .await
+    }
+
+    pub async fn list_viewed(&self, hash: &str) -> Vec<(usize, f64)> {
+        let hash = hash.to_owned();
+        self.run(move |conn| {
+            let mut stmt =
+                match conn.prepare("SELECT file_index,time_code FROM viewed WHERE hash = ?1") {
+                    Ok(s) => s,
+                    Err(_) => return vec![],
+                };
+            let rows = stmt
+                .query_map(params![hash], |r| {
+                    Ok((r.get::<_, i64>(0)? as usize, r.get(1)?))
+                })
+                .ok();
+            match rows {
+                Some(r) => r.filter_map(|x| x.ok()).collect(),
+                None => vec![],
+            }
+        })
+        .await
+    }
+
+    pub async fn mark_viewed(
+        &self,
+        hash: &str,
+        file_index: usize,
+        time_code: f64,
+    ) -> Result<(), String> {
+        let hash = hash.to_owned();
+        self.run(move |conn| {
+            conn.execute(
+                "INSERT INTO viewed(hash,file_index,time_code) VALUES(?1,?2,?3) ON CONFLICT(hash,file_index) DO UPDATE SET time_code=excluded.time_code",
+                params![hash, file_index as i64, time_code],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn delete_viewed(&self, hash: &str, file_index: usize) -> Result<(), String> {
+        let hash = hash.to_owned();
+        self.run(move |conn| {
+            conn.execute(
+                "DELETE FROM viewed WHERE hash = ?1 AND file_index = ?2",
+                params![hash, file_index as i64],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// Removes a user, their sessions, library and links. Torrents they owned are
+    /// deleted when nothing links them any more; otherwise they are kept and
+    /// become unowned so other users' links keep working.
+    pub async fn delete_user(&self, username: &str) -> Result<UserDeletion, String> {
+        let username = username.to_owned();
+        self.run(move |conn| {
+            let tx = conn.transaction().map_err(|e| e.to_string())?;
+            let linked = query_hashes(
+                &tx,
+                "SELECT DISTINCT torrent_hash FROM torrent_links WHERE user_id = ?1",
+                &username,
+            )?;
+            let owned = query_hashes(&tx, "SELECT hash FROM torrents WHERE owner = ?1", &username)?;
+            tx.execute(
+                "DELETE FROM sessions WHERE username = ?1",
+                params![username],
+            )
+            .map_err(|e| e.to_string())?;
+            tx.execute(
+                "DELETE FROM torrent_links WHERE user_id = ?1",
+                params![username],
+            )
+            .map_err(|e| e.to_string())?;
+            tx.execute(
+                "DELETE FROM media_items WHERE user_id = ?1",
+                params![username],
+            )
+            .map_err(|e| e.to_string())?;
+            // Refcount counts link rows, so recompute it for every affected torrent.
+            for hash in linked.iter().chain(owned.iter()) {
+                tx.execute(
+                    "UPDATE torrents SET refcount = (SELECT COUNT(*) FROM torrent_links WHERE torrent_hash = ?1) WHERE hash = ?1",
+                    params![hash],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            let mut deletion = UserDeletion::default();
+            for hash in owned {
+                let refcount: i64 = tx
+                    .query_row(
+                        "SELECT refcount FROM torrents WHERE hash = ?1",
+                        params![hash],
+                        |r| r.get(0),
+                    )
+                    .map_err(|e| e.to_string())?;
+                if refcount > 0 {
+                    tx.execute(
+                        "UPDATE torrents SET owner = NULL WHERE hash = ?1",
+                        params![hash],
+                    )
+                    .map_err(|e| e.to_string())?;
+                    deletion.detached_torrents.push(hash);
+                } else {
+                    tx.execute("DELETE FROM viewed WHERE hash = ?1", params![hash])
+                        .map_err(|e| e.to_string())?;
+                    tx.execute("DELETE FROM torrents WHERE hash = ?1", params![hash])
+                        .map_err(|e| e.to_string())?;
+                    deletion.removed_torrents.push(hash);
+                }
+            }
+            tx.execute("DELETE FROM users WHERE username = ?1", params![username])
+                .map_err(|e| e.to_string())?;
+            tx.commit().map_err(|e| e.to_string())?;
+            Ok(deletion)
+        })
+        .await
+    }
+
+    pub async fn create_media(&self, m: &SavedMedia) -> Result<(), String> {
+        let m = m.clone();
+        self.run(move |conn| {
+            conn.execute(
+                "INSERT INTO media_items(id,user_id,tmdb_id,media_type,title,overview,poster,backdrop,year,rating,tags,created_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
+                params![m.id, m.user_id, m.tmdb_id, m.media_type, m.title, m.overview, m.poster, m.backdrop, m.year, m.rating, m.tags, chrono_now()],
+            ).map_err(|e| e.to_string())?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// Removes legacy "local" accounts, sessions, library items, and links.
+    /// Shared torrents are detached instead of deleted. Returns the number of
+    /// media items removed.
+    pub async fn delete_legacy_local_library(&self) -> Result<usize, String> {
+        self.run(|conn| {
+            let tx = conn.transaction().map_err(|e| e.to_string())?;
+            tx.execute(
+                "DELETE FROM sessions WHERE lower(trim(username)) = 'local'",
+                [],
+            )
+            .map_err(|e| e.to_string())?;
+            tx.execute(
+                "DELETE FROM torrent_links WHERE lower(trim(user_id)) = 'local'",
+                [],
+            )
+            .map_err(|e| e.to_string())?;
+            let removed = tx
+                .execute(
+                    "DELETE FROM media_items WHERE lower(trim(user_id)) = 'local'",
+                    [],
+                )
+                .map_err(|e| e.to_string())?;
+            tx.execute(
+                "UPDATE torrents SET refcount = (SELECT COUNT(*) FROM torrent_links l WHERE l.torrent_hash = torrents.hash)",
+                [],
+            )
+            .map_err(|e| e.to_string())?;
+            tx.execute(
+                "UPDATE torrents SET allow_trackers = 0 WHERE lower(trim(owner)) = 'local'",
+                [],
+            )
+            .map_err(|e| e.to_string())?;
+            tx.execute(
+                "UPDATE torrents SET owner = NULL WHERE lower(trim(owner)) = 'local' AND refcount > 0",
+                [],
+            )
+            .map_err(|e| e.to_string())?;
+            tx.execute(
+                "DELETE FROM viewed WHERE hash IN (SELECT hash FROM torrents WHERE lower(trim(owner)) = 'local' AND refcount = 0)",
+                [],
+            )
+            .map_err(|e| e.to_string())?;
+            tx.execute(
+                "DELETE FROM torrents WHERE lower(trim(owner)) = 'local'",
+                [],
+            )
+            .map_err(|e| e.to_string())?;
+            tx.execute(
+                "DELETE FROM users WHERE lower(trim(username)) = 'local'",
+                [],
+            )
+            .map_err(|e| e.to_string())?;
+            tx.commit().map_err(|e| e.to_string())?;
+            Ok(removed)
+        })
+        .await
+    }
+
+    pub async fn list_media(&self, user_id: &str) -> Vec<SavedMedia> {
+        let user_id = user_id.to_owned();
+        self.run(move |conn| {
+            let mut stmt = match conn.prepare("SELECT id,user_id,tmdb_id,media_type,title,overview,poster,backdrop,year,rating,tags FROM media_items WHERE user_id = ?1") {
+                Ok(s) => s, Err(_) => return vec![],
+            };
+            let rows = stmt
+                .query_map(params![user_id], |r| {
+                    Ok(SavedMedia {
+                        id: r.get(0)?,
+                        user_id: r.get(1)?,
+                        tmdb_id: r.get(2)?,
+                        media_type: r.get(3)?,
+                        title: r.get(4)?,
+                        overview: r.get(5)?,
+                        poster: r.get(6)?,
+                        backdrop: r.get(7)?,
+                        year: r.get(8)?,
+                        rating: r.get(9)?,
+                        tags: r.get(10)?,
+                    })
+                })
+                .ok();
+            match rows {
+                Some(r) => r.filter_map(|x| x.ok()).collect(),
+                None => vec![],
+            }
+        })
+        .await
+    }
+
+    pub async fn get_media(&self, id: &str) -> Option<SavedMedia> {
+        let id = id.to_owned();
+        self.run(move |conn| {
+            conn.query_row(
+                "SELECT id,user_id,tmdb_id,media_type,title,overview,poster,backdrop,year,rating,tags FROM media_items WHERE id = ?1",
+                params![id],
+                |r| Ok(SavedMedia {
+                    id: r.get(0)?,
+                    user_id: r.get(1)?,
+                    tmdb_id: r.get(2)?,
+                    media_type: r.get(3)?,
+                    title: r.get(4)?,
+                    overview: r.get(5)?,
+                    poster: r.get(6)?,
+                    backdrop: r.get(7)?,
+                    year: r.get(8)?,
+                    rating: r.get(9)?,
+                    tags: r.get(10)?,
+                }),
+            )
+            .ok()
+        })
+        .await
+    }
+
+    pub async fn delete_media(&self, id: &str) -> Result<Vec<String>, String> {
+        let id = id.to_owned();
+        self.run(move |conn| {
+            let tx = conn.transaction().map_err(|e| e.to_string())?;
+            let mut stmt = tx
+                .prepare("SELECT DISTINCT torrent_hash FROM torrent_links WHERE media_id = ?1")
+                .map_err(|e| e.to_string())?;
+            let linked = stmt
+                .query_map(params![id], |r| r.get::<_, String>(0))
+                .map_err(|e| e.to_string())?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())?;
+            drop(stmt);
+            tx.execute("DELETE FROM torrent_links WHERE media_id = ?1", params![id])
+                .map_err(|e| e.to_string())?;
+            tx.execute("DELETE FROM media_items WHERE id = ?1", params![id])
+                .map_err(|e| e.to_string())?;
+            for hash in &linked {
+                tx.execute(
+                    "UPDATE torrents SET refcount = (SELECT COUNT(*) FROM torrent_links WHERE torrent_hash = ?1) WHERE hash = ?1",
+                    params![hash],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            tx.commit().map_err(|e| e.to_string())?;
+            Ok(linked)
+        })
+        .await
+    }
+
+    pub async fn link_torrent(
+        &self,
+        user_id: &str,
+        media_id: &str,
+        torrent_hash: &str,
+    ) -> Result<(), String> {
+        let user_id = user_id.to_owned();
+        let media_id = media_id.to_owned();
+        let torrent_hash = torrent_hash.to_owned();
+        self.run(move |conn| {
+            let tx = conn.transaction().map_err(|e| e.to_string())?;
+            let id = format!("{}-{}-{}", user_id, media_id, torrent_hash);
+            tx.execute(
+                "INSERT OR IGNORE INTO torrent_links(id,user_id,media_id,torrent_hash,created_at) VALUES(?1,?2,?3,?4,?5)",
+                params![id, user_id, media_id, torrent_hash, chrono_now()],
+            )
+            .map_err(|e| e.to_string())?;
+            if tx.changes() > 0 {
+                tx.execute(
+                    "UPDATE torrents SET refcount = (SELECT COUNT(*) FROM torrent_links WHERE torrent_hash = ?1) WHERE hash = ?1",
+                    params![torrent_hash],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            tx.commit().map_err(|e| e.to_string())
+        })
+        .await
+    }
+
+    /// Removes one link and returns whether it existed. Refcounts are recomputed
+    /// from link rows, so no-op unlinks can never corrupt another user's data.
+    pub async fn unlink_torrent(
+        &self,
+        user_id: &str,
+        media_id: &str,
+        torrent_hash: &str,
+    ) -> Result<bool, String> {
+        let user_id = user_id.to_owned();
+        let media_id = media_id.to_owned();
+        let torrent_hash = torrent_hash.to_owned();
+        self.run(move |conn| {
+            let tx = conn.transaction().map_err(|e| e.to_string())?;
+            let removed = tx
+                .execute(
+                    "DELETE FROM torrent_links WHERE user_id = ?1 AND media_id = ?2 AND torrent_hash = ?3",
+                    params![user_id, media_id, torrent_hash],
+                )
+                .map_err(|e| e.to_string())?
+                > 0;
+            if removed {
+                tx.execute(
+                    "UPDATE torrents SET refcount = (SELECT COUNT(*) FROM torrent_links WHERE torrent_hash = ?1) WHERE hash = ?1",
+                    params![torrent_hash],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            tx.commit().map_err(|e| e.to_string())?;
+            Ok(removed)
+        })
+        .await
+    }
+
+    pub async fn list_links(&self, media_id: &str) -> Vec<String> {
+        let media_id = media_id.to_owned();
+        self.run(move |conn| {
+            let mut stmt =
+                match conn.prepare("SELECT torrent_hash FROM torrent_links WHERE media_id = ?1") {
+                    Ok(s) => s,
+                    Err(_) => return vec![],
+                };
+            let rows = stmt.query_map(params![media_id], |r| r.get(0)).ok();
+            match rows {
+                Some(r) => r.filter_map(|x| x.ok()).collect(),
+                None => vec![],
+            }
+        })
+        .await
+    }
+
+    /// Returns every (media_id, torrent_hash) link owned by a user in one query,
+    /// so callers rendering a list don't issue one lookup per media item.
+    pub async fn list_links_for_user(&self, user_id: &str) -> Vec<(String, String)> {
+        let user_id = user_id.to_owned();
+        self.run(move |conn| {
+            let mut stmt = match conn
+                .prepare("SELECT media_id, torrent_hash FROM torrent_links WHERE user_id = ?1")
+            {
+                Ok(s) => s,
+                Err(_) => return vec![],
+            };
+            let rows = stmt
+                .query_map(params![user_id], |r| Ok((r.get(0)?, r.get(1)?)))
+                .ok();
+            match rows {
+                Some(r) => r.filter_map(|x| x.ok()).collect(),
+                None => vec![],
+            }
+        })
+        .await
+    }
+
+    /// Hashes of every torrent this user has linked from one of their library items.
+    pub async fn linked_hashes(&self, user_id: &str) -> Vec<String> {
+        let user_id = user_id.to_owned();
+        self.run(move |conn| {
+            let mut stmt = match conn
+                .prepare("SELECT DISTINCT torrent_hash FROM torrent_links WHERE user_id = ?1")
+            {
+                Ok(s) => s,
+                Err(_) => return vec![],
+            };
+            let rows = stmt.query_map(params![user_id], |r| r.get(0)).ok();
+            match rows {
+                Some(r) => r.filter_map(|x| x.ok()).collect(),
+                None => vec![],
+            }
+        })
+        .await
+    }
+
+    pub async fn user_links_torrent(&self, user_id: &str, hash: &str) -> bool {
+        let user_id = user_id.to_owned();
+        let hash = hash.to_owned();
+        self.run(move |conn| {
+            conn.query_row(
+                "SELECT 1 FROM torrent_links WHERE user_id = ?1 AND torrent_hash = ?2 LIMIT 1",
+                params![user_id, hash],
+                |_| Ok(()),
+            )
+            .is_ok()
+        })
+        .await
+    }
+
+    pub async fn get_refcount(&self, hash: &str) -> Result<i64, String> {
+        let hash = hash.to_owned();
+        self.run(move |conn| {
+            match conn.query_row(
+                "SELECT refcount FROM torrents WHERE hash = ?1",
+                params![hash],
+                |r| r.get(0),
+            ) {
+                Ok(count) => Ok(count),
+                Err(rusqlite::Error::QueryReturnedNoRows) => Ok(0),
+                Err(e) => Err(e.to_string()),
+            }
+        })
+        .await
+    }
+
+    pub async fn is_pinned(&self, hash: &str) -> bool {
+        let hash = hash.to_owned();
+        self.run(move |conn| {
+            conn.query_row(
+                "SELECT pinned FROM torrents WHERE hash = ?1",
+                params![hash],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap_or(0)
+                != 0
+        })
+        .await
+    }
+
+    /// Returns the set of pinned torrent hashes in one query, so cache eviction
+    /// doesn't hit the database once per candidate.
+    pub async fn pinned_hashes(&self) -> Result<std::collections::HashSet<String>, String> {
+        self.run(|conn| {
+            let mut stmt = conn
+                .prepare("SELECT hash FROM torrents WHERE pinned != 0")
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map([], |r| r.get::<_, String>(0))
+                .map_err(|e| e.to_string())?;
+            rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
+        })
+        .await
+    }
+
+    pub async fn set_pinned(&self, hash: &str, pinned: bool) -> Result<(), String> {
+        let hash = hash.to_owned();
+        self.run(move |conn| {
+            conn.execute(
+                "UPDATE torrents SET pinned = ?1 WHERE hash = ?2",
+                params![if pinned { 1 } else { 0 }, hash],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn update_media(&self, m: &SavedMedia) -> Result<(), String> {
+        let m = m.clone();
+        self.run(move |conn| {
+            conn.execute(
+                "UPDATE media_items SET title=?1, overview=?2, tags=?3 WHERE id=?4",
+                params![m.title, m.overview, m.tags, m.id],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn create_user(
+        &self,
+        username: &str,
+        password_hash: &str,
+        role: &str,
+    ) -> Result<(), String> {
+        let username = username.to_owned();
+        let password_hash = password_hash.to_owned();
+        let role = role.to_owned();
+        self.run(move |conn| {
+            conn.execute(
+                "INSERT INTO users(username,password,role) VALUES(?1,?2,?3)",
+                params![username, password_hash, role],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn get_user(&self, username: &str) -> Option<(String, String, String)> {
+        let username = username.to_owned();
+        self.run(move |conn| {
+            conn.query_row(
+                "SELECT username,password,role FROM users WHERE username = ?1",
+                params![username],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .ok()
+        })
+        .await
+    }
+
+    pub async fn user_exists(&self, username: &str) -> bool {
+        self.get_user(username).await.is_some()
+    }
+
+    pub async fn has_admin(&self) -> bool {
+        self.run(|conn| {
+            conn.query_row("SELECT COUNT(*) FROM users WHERE role = 'admin'", [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap_or(0)
+                > 0
+        })
+        .await
+    }
+
+    pub async fn create_session(
+        &self,
+        token: &str,
+        username: &str,
+        expires_at: i64,
+    ) -> Result<(), String> {
+        let token = token.to_owned();
+        let username = username.to_owned();
+        self.run(move |conn| {
+            conn.execute(
+                "INSERT INTO sessions(token,username,created_at,expires_at) VALUES(?1,?2,?3,?4)",
+                params![token, username, chrono_now(), expires_at],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn session_user(&self, token: &str) -> Option<String> {
+        let token = token.to_owned();
+        self.run(move |conn| {
+            let (username, expires): (String, i64) = conn
+                .query_row(
+                    "SELECT username,expires_at FROM sessions WHERE token = ?1",
+                    params![token],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .ok()?;
+            if expires > 0 && expires < chrono_now() {
+                return None;
+            }
+            Some(username)
+        })
+        .await
+    }
+
+    pub async fn delete_session(&self, token: &str) -> Result<(), String> {
+        let token = token.to_owned();
+        self.run(move |conn| {
+            conn.execute("DELETE FROM sessions WHERE token = ?1", params![token])
+                .map_err(|e| e.to_string())?;
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn delete_other_sessions(
+        &self,
+        username: &str,
+        keep_token: &str,
+    ) -> Result<(), String> {
+        let username = username.to_owned();
+        let keep_token = keep_token.to_owned();
+        self.run(move |conn| {
+            conn.execute(
+                "DELETE FROM sessions WHERE username = ?1 AND token != ?2",
+                params![username, keep_token],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// Returns unexpired sessions as (token, created_at, expires_at).
+    pub async fn list_sessions(&self, username: &str) -> Vec<(String, i64, i64)> {
+        let username = username.to_owned();
+        self.run(move |conn| {
+            let Ok(mut stmt) = conn.prepare(
+                "SELECT token,created_at,expires_at FROM sessions \
+                 WHERE username = ?1 AND (expires_at = 0 OR expires_at >= ?2) \
+                 ORDER BY created_at DESC",
+            ) else {
+                return Vec::new();
+            };
+            let now = chrono_now();
+            let Ok(rows) = stmt.query_map(params![username, now], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            }) else {
+                return Vec::new();
+            };
+            rows.collect::<Result<Vec<_>, _>>().unwrap_or_default()
+        })
+        .await
+    }
+
+    /// Deletes one session identified by a token prefix, never the keep token.
+    pub async fn delete_session_prefix(
+        &self,
+        username: &str,
+        prefix: &str,
+        keep_token: &str,
+    ) -> Result<usize, String> {
+        let username = username.to_owned();
+        let prefix = prefix.to_owned();
+        let keep_token = keep_token.to_owned();
+        self.run(move |conn| {
+            conn.execute(
+                "DELETE FROM sessions WHERE username = ?1 \
+                 AND substr(token, 1, ?2) = ?3 AND token != ?4",
+                params![username, prefix.len() as i64, prefix, keep_token],
+            )
+            .map_err(|e| e.to_string())
+        })
+        .await
+    }
+
+    pub async fn delete_all_sessions(&self, username: &str) -> Result<(), String> {
+        let username = username.to_owned();
+        self.run(move |conn| {
+            conn.execute(
+                "DELETE FROM sessions WHERE username = ?1",
+                params![username],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// Writes a consistent standalone copy of the database to `path`.
+    pub async fn backup_to(&self, path: &std::path::Path) -> Result<(), String> {
+        let target = path.to_path_buf();
+        self.run(move |conn| {
+            conn.execute("VACUUM INTO ?1", params![target.to_string_lossy().as_ref()])
+                .map_err(|e| e.to_string())?;
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn cleanup_sessions(&self) {
+        self.run(|conn| {
+            let now = chrono_now();
+            let _ = conn.execute(
+                "DELETE FROM sessions WHERE expires_at > 0 AND expires_at < ?1",
+                params![now],
+            );
+        })
+        .await
+    }
+
+    pub async fn get_media_by_tmdb(
+        &self,
+        user_id: &str,
+        tmdb_id: i64,
+        media_type: &str,
+    ) -> Option<SavedMedia> {
+        let user_id = user_id.to_owned();
+        let media_type = media_type.to_owned();
+        self.run(move |conn| {
+            conn.query_row(
+                "SELECT id,user_id,tmdb_id,media_type,title,overview,poster,backdrop,year,rating,tags FROM media_items WHERE user_id = ?1 AND tmdb_id = ?2 AND media_type = ?3",
+                params![user_id, tmdb_id, media_type],
+                |r| Ok(SavedMedia {
+                    id: r.get(0)?,
+                    user_id: r.get(1)?,
+                    tmdb_id: r.get(2)?,
+                    media_type: r.get(3)?,
+                    title: r.get(4)?,
+                    overview: r.get(5)?,
+                    poster: r.get(6)?,
+                    backdrop: r.get(7)?,
+                    year: r.get(8)?,
+                    rating: r.get(9)?,
+                    tags: r.get(10)?,
+                }),
+            )
+            .ok()
+        })
+        .await
+    }
+
+    pub async fn list_users(&self) -> Vec<(String, String, String)> {
+        self.run(|conn| {
+            let mut stmt = match conn.prepare("SELECT username,password,role FROM users") {
+                Ok(s) => s,
+                Err(_) => return vec![],
+            };
+            let rows = stmt
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .ok();
+            match rows {
+                Some(r) => r.filter_map(|x| x.ok()).collect(),
+                None => vec![],
+            }
+        })
+        .await
+    }
+
+    /// The cached body for `key`, if it was stored less than `max_age_secs` ago.
+    pub async fn tmdb_cache_get(&self, key: &str, max_age_secs: i64) -> Option<String> {
+        let key = key.to_owned();
+        self.run(move |conn| {
+            conn.query_row(
+                "SELECT body FROM tmdb_cache WHERE key = ?1 AND fetched_at >= ?2",
+                params![key, chrono_now() - max_age_secs],
+                |r| r.get(0),
+            )
+            .ok()
+        })
+        .await
+    }
+
+    pub async fn tmdb_cache_put(&self, key: &str, body: &str) -> Result<(), String> {
+        let key = key.to_owned();
+        let body = body.to_owned();
+        self.run(move |conn| {
+            conn.execute(
+                "INSERT INTO tmdb_cache(key,body,fetched_at) VALUES(?1,?2,?3) ON CONFLICT(key) DO UPDATE SET body=excluded.body, fetched_at=excluded.fetched_at",
+                params![key, body, chrono_now()],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn tmdb_cache_clear(&self) -> Result<usize, String> {
+        self.run(|conn| {
+            conn.execute("DELETE FROM tmdb_cache", [])
+                .map_err(|e| e.to_string())
+        })
+        .await
+    }
+
+    /// Drops entries older than `max_age_secs`.
+    pub async fn tmdb_cache_prune(&self, max_age_secs: i64) -> Result<usize, String> {
+        self.run(move |conn| {
+            conn.execute(
+                "DELETE FROM tmdb_cache WHERE fetched_at < ?1",
+                params![chrono_now() - max_age_secs],
+            )
+            .map_err(|e| e.to_string())
+        })
+        .await
+    }
+
+    pub async fn upsert_user(&self, username: &str, password_hash: &str) -> Result<(), String> {
+        let username = username.to_owned();
+        let password_hash = password_hash.to_owned();
+        self.run(move |conn| {
+            conn.execute(
+                "INSERT INTO users(username,password) VALUES(?1,?2) ON CONFLICT(username) DO UPDATE SET password=excluded.password",
+                params![username, password_hash],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(())
+        })
+        .await
+    }
+}
+
+fn chrono_now() -> i64 {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn saved(hash: &str, owner: &str) -> SavedTorrent {
+        SavedTorrent {
+            hash: hash.into(),
+            link: format!("magnet:?xt=urn:btih:{hash}"),
+            title: String::new(),
+            category: String::new(),
+            poster: String::new(),
+            data: String::new(),
+            cache_dir: String::new(),
+            owner: Some(owner.into()),
+            allow_trackers: true,
+        }
+    }
+
+    fn media(id: &str, user: &str) -> SavedMedia {
+        SavedMedia {
+            id: id.into(),
+            user_id: user.into(),
+            tmdb_id: 1,
+            media_type: "movie".into(),
+            title: id.into(),
+            overview: String::new(),
+            poster: String::new(),
+            backdrop: String::new(),
+            year: String::new(),
+            rating: 0.0,
+            tags: String::new(),
+        }
+    }
+
+    #[test]
+    fn queued_operations_do_not_consume_the_blocking_pool() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .max_blocking_threads(2)
+            .build()
+            .unwrap();
+
+        runtime.block_on(async {
+            let dir = tempfile::tempdir().unwrap();
+            let storage = Arc::new(Storage::new(&dir.path().join("ferocast.db")).await.unwrap());
+            let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+            let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+
+            let first_storage = Arc::clone(&storage);
+            let first = tokio::spawn(async move {
+                first_storage
+                    .run(move |_| {
+                        let _ = entered_tx.send(());
+                        let _ = release_rx.recv();
+                    })
+                    .await
+            });
+            entered_rx.await.unwrap();
+
+            let mut waiters = Vec::new();
+            for _ in 0..8 {
+                let waiter_storage = Arc::clone(&storage);
+                waiters.push(tokio::spawn(async move {
+                    waiter_storage.run(|_| {}).await;
+                }));
+            }
+            // Let every waiter reach the queue before scheduling unrelated
+            // blocking work.
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+
+            let marker = tokio::task::spawn_blocking(|| 42usize);
+            let marker_result =
+                tokio::time::timeout(std::time::Duration::from_secs(1), marker).await;
+
+            let _ = release_tx.send(());
+            first.await.unwrap();
+            for waiter in waiters {
+                waiter.await.unwrap();
+            }
+
+            assert!(matches!(marker_result, Ok(Ok(42))));
+        });
+    }
+
+    #[tokio::test]
+    async fn delete_user_keeps_torrents_still_linked_by_others() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let db = std::env::temp_dir().join(format!("ferocast-storage-{nanos}.db"));
+        let s = Storage::new(&db).await.unwrap();
+        s.create_user("carol", "x", "user").await.unwrap();
+        s.create_user("dave", "x", "user").await.unwrap();
+        s.create_session("tok", "carol", 0).await.unwrap();
+        s.save_torrent("shared", &saved("shared", "carol"))
+            .await
+            .unwrap();
+        s.save_torrent("private", &saved("private", "carol"))
+            .await
+            .unwrap();
+        s.create_media(&media("dave-m", "dave")).await.unwrap();
+        s.create_media(&media("carol-m", "carol")).await.unwrap();
+        s.link_torrent("dave", "dave-m", "shared").await.unwrap();
+        s.link_torrent("carol", "carol-m", "shared").await.unwrap();
+        s.link_torrent("carol", "carol-m", "private").await.unwrap();
+
+        let del = s.delete_user("carol").await.unwrap();
+
+        assert_eq!(del.removed_torrents, vec!["private".to_string()]);
+        assert_eq!(del.detached_torrents, vec!["shared".to_string()]);
+        assert!(s.get_torrent("private").await.is_none());
+        let shared = s.get_torrent("shared").await.unwrap();
+        assert_eq!(shared.owner, None);
+        assert_eq!(s.get_refcount("shared").await.unwrap(), 1);
+        assert_eq!(s.list_links("dave-m").await, vec!["shared".to_string()]);
+        assert!(s.get_user("carol").await.is_none());
+        assert!(s.session_user("tok").await.is_none());
+        let _ = std::fs::remove_file(&db);
+    }
+
+    #[tokio::test]
+    async fn legacy_local_cleanup_preserves_shared_torrents() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let db = std::env::temp_dir().join(format!("ferocast-local-{nanos}.db"));
+        let s = Storage::new(&db).await.unwrap();
+        s.create_user(" Local ", "x", "admin").await.unwrap();
+        s.create_user("dave", "x", "user").await.unwrap();
+        s.create_session("legacy", " Local ", 0).await.unwrap();
+        s.save_torrent("shared", &saved("shared", " Local "))
+            .await
+            .unwrap();
+        s.save_torrent("private", &saved("private", "local"))
+            .await
+            .unwrap();
+        s.create_media(&media("local-m", " Local ")).await.unwrap();
+        s.create_media(&media("dave-m", "dave")).await.unwrap();
+        s.link_torrent("dave", "dave-m", "shared").await.unwrap();
+        s.link_torrent(" Local ", "local-m", "shared")
+            .await
+            .unwrap();
+        s.link_torrent(" Local ", "local-m", "private")
+            .await
+            .unwrap();
+
+        assert_eq!(s.delete_legacy_local_library().await.unwrap(), 1);
+        assert!(s.get_user(" Local ").await.is_none());
+        assert!(s.session_user("legacy").await.is_none());
+        assert!(s.get_torrent("private").await.is_none());
+        let shared = s.get_torrent("shared").await.unwrap();
+        assert_eq!(shared.owner, None);
+        assert_eq!(s.get_refcount("shared").await.unwrap(), 1);
+        assert_eq!(s.list_links("dave-m").await, vec!["shared".to_string()]);
+        let _ = std::fs::remove_file(&db);
+    }
+
+    #[tokio::test]
+    async fn noop_unlink_does_not_change_refcount() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let db = std::env::temp_dir().join(format!("ferocast-refcount-{nanos}.db"));
+        let s = Storage::new(&db).await.unwrap();
+        s.create_user("carol", "x", "user").await.unwrap();
+        s.create_user("dave", "x", "user").await.unwrap();
+        s.save_torrent("shared", &saved("shared", "carol"))
+            .await
+            .unwrap();
+        s.create_media(&media("carol-m", "carol")).await.unwrap();
+        s.create_media(&media("dave-m", "dave")).await.unwrap();
+        s.link_torrent("carol", "carol-m", "shared").await.unwrap();
+        s.link_torrent("dave", "dave-m", "shared").await.unwrap();
+
+        for _ in 0..3 {
+            assert!(
+                !s.unlink_torrent("carol", "carol-m", "missing")
+                    .await
+                    .unwrap()
+            );
+        }
+        assert_eq!(s.get_refcount("shared").await.unwrap(), 2);
+        assert!(
+            s.unlink_torrent("carol", "carol-m", "shared")
+                .await
+                .unwrap()
+        );
+        assert_eq!(s.get_refcount("shared").await.unwrap(), 1);
+        let _ = std::fs::remove_file(&db);
+    }
+}

@@ -1,0 +1,16 @@
+# Build artifacts
+target/
+web/dist/
+web/node_modules/
+# VCS / editor
+.git/
+.gitignore
+*.swp
+# Local data (never ship)
+ferocast.db
+cache/
+tls/
+# Docs, tests, and release tooling not needed in image
+README.md
+AGENTS.md
+tests/

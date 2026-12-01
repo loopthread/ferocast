@@ -1,0 +1,12 @@
+pub mod admin;
+pub mod auth;
+pub mod health;
+pub mod media;
+pub mod playlist;
+pub mod settings;
+pub mod stream;
+pub mod subs;
+pub mod tmdb;
+pub mod torrents;
+pub mod torznab;
+pub mod viewed;

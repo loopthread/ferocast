@@ -1,0 +1,155 @@
+@import "tailwindcss";
+
+@theme {
+  --color-brand-200: #ffb3bb;
+  --color-brand-300: #ff8a96;
+  --color-brand-400: #ff5368;
+  --color-brand-500: #e9364e;
+  --color-brand-600: #c42a3f;
+}
+
+:root {
+  --bg: #171b20;
+  --panel: #242a31;
+  --accent: #e9364e;
+  --accent2: #ff5368;
+  color-scheme: dark;
+}
+
+body {
+  background: radial-gradient(1200px 600px at 20% -10%, #343a42 0%, var(--bg) 60%);
+  color: #e6e9f2;
+  font-family: "Inter", system-ui, sans-serif;
+}
+
+@layer base {
+  select {
+    @apply bg-white/5 border border-white/10 rounded-lg px-3 py-2 text-sm cursor-pointer focus:outline-none focus:border-brand-400/60;
+    appearance: none;
+    padding-right: 2.25rem;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 20 20' fill='none' stroke='%2394a3b8' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 8l4 4 4-4'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 0.75rem center;
+    background-size: 1rem;
+    color: inherit;
+  }
+  select option {
+    background-color: #242a31;
+    color: #e6e9f2;
+  }
+}
+
+.glass {
+  border-radius: 1rem;
+  background: rgba(36, 42, 49, 0.6);
+  backdrop-filter: blur(12px);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+@layer components {
+  .card {
+    @apply p-5;
+    border-radius: 1rem;
+    background: rgba(36, 42, 49, 0.6);
+    backdrop-filter: blur(12px);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+  }
+
+  .page-title {
+    @apply text-3xl font-bold mb-6;
+  }
+
+  .section-title {
+    @apply text-lg font-semibold mb-3;
+  }
+
+  .btn {
+    @apply inline-flex items-center justify-center gap-2 rounded-lg px-4 py-2 text-sm font-medium transition disabled:opacity-50 disabled:cursor-not-allowed;
+  }
+
+  .btn-sm {
+    @apply px-3 py-1.5 text-xs;
+  }
+
+  .btn-primary {
+    @apply bg-brand-500 hover:bg-brand-400 text-white;
+  }
+
+  .btn-accent {
+    @apply bg-slate-200 hover:bg-white text-slate-950;
+  }
+
+  .btn-secondary {
+    @apply bg-white/10 hover:bg-white/20;
+  }
+
+  .btn-danger {
+    @apply bg-red-500/20 text-red-300 hover:bg-red-500/30;
+  }
+
+  .link-accent {
+    @apply text-brand-300 hover:text-brand-200 hover:underline transition;
+  }
+
+  .link-danger {
+    @apply text-red-400 hover:text-red-300 transition;
+  }
+
+  .input {
+    @apply bg-white/5 border border-white/10 rounded-lg px-3 py-2 text-sm placeholder:text-slate-500 focus:outline-none focus:border-brand-400/60;
+  }
+
+  .select {
+    @apply bg-white/5 border border-white/10 rounded-lg px-3 py-2 text-sm cursor-pointer focus:outline-none focus:border-brand-400/60 appearance-none pr-9;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 20 20' fill='none' stroke='%2394a3b8' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 8l4 4 4-4'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 0.75rem center;
+    background-size: 1rem;
+  }
+
+  select.input,
+  select.select {
+    @apply appearance-none pr-9 cursor-pointer;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 20 20' fill='none' stroke='%2394a3b8' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 8l4 4 4-4'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 0.75rem center;
+    background-size: 1rem;
+  }
+
+  select option {
+    background-color: #242a31;
+    color: #e6e9f2;
+  }
+
+  .field-label {
+    @apply block text-sm text-slate-400 mb-1;
+  }
+
+  .help {
+    @apply text-xs text-slate-400;
+  }
+
+  .notice-ok {
+    @apply text-sm text-emerald-400;
+  }
+
+  .notice-warn {
+    @apply text-sm text-amber-300;
+  }
+
+  .notice-error {
+    @apply text-sm text-red-400;
+  }
+
+  .th {
+    @apply px-4 py-3 text-left text-xs font-medium uppercase tracking-wide text-slate-400;
+  }
+
+  .td {
+    @apply px-4 py-3;
+  }
+
+  .chip {
+    @apply px-2 py-0.5 rounded-md bg-white/10 text-xs;
+  }
+}

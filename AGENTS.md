@@ -49,5 +49,5 @@ Ferocast is a self-hosted media library and BitTorrent streamer: an Axum 0.8 Rus
 
 - The in-app updater reads the GitHub releases API directly (`src/updater.rs`); the default endpoint is in `src/config.rs`. It selects the highest published, non-prerelease semver tag and expects assets named `ferocast-<version>-<target>.<ext>`: `tar.gz` for Linux, `zip` for Windows. Supported targets are Linux x86_64/aarch64, macOS x86_64/aarch64, and Windows x86_64.
 - To cut a release: bump `version` in `Cargo.toml`, refresh `Cargo.lock` (any `cargo build`/`cargo check` does this), commit, then push a matching tag such as `v0.2.0`. `.github/workflows/release.yml` fails if the tag, `Cargo.toml`, and `Cargo.lock` disagree.
-- The release workflow builds Linux x86_64, Linux aarch64 (native arm runner), and Windows x86_64 binaries, uploads them to the GitHub release with generated notes, and publishes a multi-arch `ghcr.io/loopthread/ferocast` image tagged with the version and `latest`.
+- The release workflow builds Linux x86_64, Linux aarch64 (native arm runner), macOS x86_64/aarch64, and Windows x86_64 binaries, uploads them to the GitHub release with generated notes, and publishes a multi-arch `ghcr.io/loopthread/ferocast` image tagged with the version and `latest`.
 - Do not tag before CI is green on `main`; the release build does not rerun the test suite.

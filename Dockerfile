@@ -7,7 +7,7 @@ COPY web/ ./
 RUN pnpm build
 
 # ---- Stage 2: build the Rust binary ----
-FROM rust:1.99-bookworm AS builder
+FROM rust:1.99.1-bookworm AS builder
 RUN apt-get update && apt-get install -y --no-install-recommends libssl-dev pkg-config && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY Cargo.toml Cargo.lock ./

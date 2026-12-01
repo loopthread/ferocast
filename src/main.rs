@@ -142,7 +142,8 @@ async fn main() {
     });
 
     let state = AppState::new(torrents, storage.clone(), settings.clone())
-        .with_trusted_proxies(args.trusted_proxy.clone());
+        .with_trusted_proxies(args.trusted_proxy.clone())
+        .with_update_url(args.update_url.clone());
     tokio::spawn({
         let state = state.clone();
         async move {

@@ -161,8 +161,8 @@
       <div class="border-t border-white/5 pt-4 space-y-3">
         <h2 class="section-title !mb-1">Updates</h2>
         <p class="help">
-          Checks GitHub for a newer release. Applying one still requires stopping
-          ferocast and running <code>ferocast --update</code>.
+          Checks the configured update URL for a newer release. Applying one still
+          requires stopping ferocast and running <code>ferocast --update</code>.
         </p>
         <div class="flex gap-2 flex-wrap">
           <button @click="checkForUpdates" :disabled="updateChecking" class="btn btn-primary">

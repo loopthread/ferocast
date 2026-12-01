@@ -61,7 +61,7 @@ async fn cached_status(state: &AppState, force: bool) -> Result<UpdateStatus, Se
 
     let settings = state.settings.read().await.clone();
     let client = crate::http::client_with_timeout(&settings.proxy, Duration::from_secs(120));
-    let info = crate::updater::check_with_client(crate::config::DEFAULT_UPDATE_URL, &client)
+    let info = crate::updater::check_with_client(&state.update_url, &client)
         .await
         .map_err(ServiceError::Upstream)?;
     let status = UpdateStatus {
@@ -84,9 +84,9 @@ pub async fn refresh_update_cache(state: &AppState) {
     let _ = cached_status(state, true).await;
 }
 
-/// Checks the GitHub releases API using the current proxy settings. This only
-/// reports status; applying an update still requires stopping the server and
-/// running `ferocast --update`.
+/// Checks the configured release endpoint using the current proxy settings.
+/// This only reports status; applying an update still requires stopping the
+/// server and running `ferocast --update`.
 #[utoipa::path(
     get,
     path = "/api/v1/updates/check",

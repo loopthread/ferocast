@@ -17,6 +17,9 @@ pub struct AppState {
     pub torrent_link_lock: Arc<tokio::sync::Mutex<()>>,
     /// Proxy addresses whose `X-Forwarded-For` header is trusted for rate limiting.
     pub trusted_proxies: Arc<Vec<IpAddr>>,
+    /// Release endpoint used by the Admin Console update check. Defaults to the
+    /// same value as the CLI's `--update-url` flag.
+    pub update_url: String,
 }
 
 impl AppState {
@@ -31,11 +34,18 @@ impl AppState {
             storage,
             torrent_link_lock: Arc::new(tokio::sync::Mutex::new(())),
             trusted_proxies: Arc::new(Vec::new()),
+            update_url: crate::config::DEFAULT_UPDATE_URL.to_string(),
         }
     }
 
     pub fn with_trusted_proxies(mut self, proxies: Vec<IpAddr>) -> Self {
         self.trusted_proxies = Arc::new(proxies);
+        self
+    }
+
+    /// Overrides the release endpoint used by the Admin Console.
+    pub fn with_update_url(mut self, url: String) -> Self {
+        self.update_url = url;
         self
     }
 }

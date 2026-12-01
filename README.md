@@ -119,7 +119,7 @@ ferocast [OPTIONS]
 --update-url <URL>        Override the GitHub releases API endpoint
 ```
 
-For a reverse proxy deployment, pass `--trusted-proxy` so rate limiting sees the real client address.
+For a reverse proxy deployment, pass `--trusted-proxy` so rate limiting sees the real client address. `--update-url` sets the endpoint for both the CLI and the Admin Console update check.
 
 ## HTTPS
 
@@ -129,7 +129,7 @@ Enable HTTPS in the Admin Console. If certificate and key paths are left blank, 
 
 - **Backup** in the Admin Console downloads the SQLite database. The torrent cache is not included. Back up before upgrading.
 - **Restore** uploads and validates a database, then stages it for the next restart.
-- Updates are read from the project's GitHub releases. Standalone installs can run `ferocast --update-check` at any time; stop the server before running `ferocast --update`, which downloads the asset for your platform and replaces the binary after keeping a `.bak` copy.
+- Updates are read from the project's GitHub releases, which include Linux, macOS, and Windows binaries. Standalone installs can run `ferocast --update-check` at any time; stop the server before running `ferocast --update`, which downloads the asset for your platform and replaces the binary after keeping a `.bak` copy.
 - Docker users should pull or rebuild the image rather than self-updating inside the container.
 
 ## API and integrations

@@ -9,11 +9,12 @@ Ferocast is a self-hosted media library and BitTorrent streamer: an Axum 0.8 Rus
   cd web && corepack enable && pnpm install --frozen-lockfile && pnpm build
   ```
 - Rebuild the frontend after UI/asset changes; `cargo` embeds the current `web/dist`, so the binary otherwise serves stale files.
-- Rust checks: `cargo fmt --check`, `cargo clippy --all-targets`, `cargo test`.
+- Rust checks: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`.
 - Focused Rust test: `cargo test <name>`; HTTP integration tests only: `cargo test --test api <name>`.
 - Frontend tests: `cd web && pnpm test` (Vitest + happy-dom). Single file: `pnpm test src/views/Settings.test.ts`. `pnpm build` also type-checks with `vue-tsc`.
 - Node engines are `^22.22.2 || ^24.15.0 || >=26.0.0`; pnpm is pinned via `packageManager` in `web/package.json`.
-- There is no CI or task runner; the commands above are the source of truth.
+- The Rust toolchain is pinned in `rust-toolchain.toml` (currently 1.99.1, matching the Dockerfile's 1.99 series). Keep the two in step.
+- CI lives in `.github/workflows/ci.yml` and runs the same commands on pull requests and pushes to `main`; it builds `web/dist` first and passes it to the Rust jobs. Use `--locked` locally when you want to match CI exactly.
 
 ## Run locally
 
@@ -43,3 +44,10 @@ Ferocast is a self-hosted media library and BitTorrent streamer: an Axum 0.8 Rus
 
 - `tests/api.rs` drives the real router with `MockTorrentService` and a fresh temporary SQLite database per test; auth defaults to `Bearer test-admin-token`. Add end-to-end HTTP behavior there.
 - Unit tests are `#[cfg(test)] mod tests` in source files. The suite needs no network or external services.
+
+## Releases
+
+- The in-app updater reads the GitHub releases API directly (`src/updater.rs`); the default endpoint is in `src/config.rs`. It selects the highest published, non-prerelease semver tag and expects assets named `ferocast-<version>-<target>.<ext>`: `tar.gz` for Linux, `zip` for Windows. Supported targets are Linux x86_64/aarch64, macOS x86_64/aarch64, and Windows x86_64.
+- To cut a release: bump `version` in `Cargo.toml`, refresh `Cargo.lock` (any `cargo build`/`cargo check` does this), commit, then push a matching tag such as `v0.2.0`. `.github/workflows/release.yml` fails if the tag, `Cargo.toml`, and `Cargo.lock` disagree.
+- The release workflow builds Linux x86_64, Linux aarch64 (native arm runner), and Windows x86_64 binaries, uploads them to the GitHub release with generated notes, and publishes a multi-arch `ghcr.io/loopthread/ferocast` image tagged with the version and `latest`.
+- Do not tag before CI is green on `main`; the release build does not rerun the test suite.

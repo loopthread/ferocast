@@ -17,10 +17,11 @@ const MAX_UPDATE_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_BINARY_BYTES: u64 = 256 * 1024 * 1024;
 /// Release pages include release notes, so they are much larger than a bare manifest.
 const MAX_API_RESPONSE_BYTES: u64 = 8 * 1024 * 1024;
-const REPOSITORY_OWNER: &str = "loopthread";
-const REPOSITORY_NAME: &str = "ferocast";
-const RELEASE_PAGE_SIZE: usize = 100;
-const MAX_RELEASE_PAGES: usize = 20;
+/// GitHub returns at most 100 releases per page.
+const RELEASE_PAGE_SIZE: u32 = 100;
+const MAX_RELEASE_PAGES: u32 = 20;
+/// GitHub rejects API requests that do not send a User-Agent.
+const USER_AGENT: &str = concat!("ferocast/", env!("CARGO_PKG_VERSION"));
 
 type ComparableVersion = Version;
 
@@ -33,46 +34,30 @@ pub struct UpdateCheck {
     pub asset_url: Option<String>,
     pub expected_sha: Option<String>,
     pub expected_size: Option<u64>,
-    /// The release API reports that its cached repository data may be out of date.
-    pub stale: bool,
 }
 
-/// Response from `GET /v1/public/releases`.
+/// One release from `GET /repos/{owner}/{repo}/releases`.
 #[derive(Deserialize)]
-struct ApiResponse {
-    repositories: Vec<ApiRepository>,
-}
-
-#[derive(Deserialize)]
-struct ApiRepository {
-    owner: String,
-    repo: String,
-    exposure: String,
-    #[serde(default)]
-    stale: bool,
-    #[serde(default)]
-    releases: Vec<ApiRelease>,
-}
-
-#[derive(Deserialize)]
-struct ApiRelease {
+struct GitHubRelease {
     tag_name: String,
+    #[serde(default)]
+    draft: bool,
     #[serde(default)]
     prerelease: bool,
     #[serde(default)]
     published_at: Option<String>,
     #[serde(default)]
-    assets: Vec<ApiAsset>,
+    assets: Vec<GitHubAsset>,
 }
 
 #[derive(Deserialize)]
-struct ApiAsset {
+struct GitHubAsset {
     name: String,
-    download_url: String,
     size: u64,
     /// GitHub asset digest in the form `sha256:<hex>`, or null. Verified when present.
     #[serde(default)]
     digest: Option<String>,
+    browser_download_url: String,
 }
 
 /// Normalized release list used for version and asset selection.
@@ -115,55 +100,45 @@ pub async fn check_with_client(
         )
     })?;
     let base = Url::parse(update_url).map_err(|e| format!("invalid update URL: {e}"))?;
-    let repository = fetch_repository(client, &base).await?;
-    let manifest = manifest_from_repository(&repository, &base)?;
-    let mut update = select_update(&manifest, env!("CARGO_PKG_VERSION"), target, archive_ext())?;
-    update.stale = repository.stale;
-    Ok(update)
+    let releases = fetch_releases(client, &base).await?;
+    let manifest = manifest_from_releases(&releases, &base)?;
+    select_update(&manifest, env!("CARGO_PKG_VERSION"), target, archive_ext())
 }
 
-/// Fetches every release page for the Ferocast repository. Pages are requested
-/// until a short page marks the end of that repository's releases.
-async fn fetch_repository(client: &reqwest::Client, base: &Url) -> Result<ApiRepository, String> {
+/// Fetches every release page from the GitHub releases API. Pages are requested
+/// until a short page marks the end of the repository's releases.
+async fn fetch_releases(
+    client: &reqwest::Client,
+    base: &Url,
+) -> Result<Vec<GitHubRelease>, String> {
     if !matches!(base.scheme(), "http" | "https") {
         return Err("update URL must use http or https".into());
     }
     let mut releases = Vec::new();
-    let mut stale = false;
-    for page in 0..MAX_RELEASE_PAGES {
+    for page in 1..=MAX_RELEASE_PAGES {
         let mut url = base.clone();
         url.query_pairs_mut()
             .clear()
-            .append_pair("limit", &RELEASE_PAGE_SIZE.to_string())
-            .append_pair("offset", &(page * RELEASE_PAGE_SIZE).to_string());
+            .append_pair("per_page", &RELEASE_PAGE_SIZE.to_string())
+            .append_pair("page", &page.to_string());
         let resp = client
             .get(url)
+            .header(reqwest::header::USER_AGENT, USER_AGENT)
+            .header(reqwest::header::ACCEPT, "application/vnd.github+json")
             .send()
             .await
             .map_err(|e| format!("request failed: {}", e.without_url()))?;
+        let status = resp.status();
         let bytes = read_limited(resp, MAX_API_RESPONSE_BYTES, "release API response").await?;
-        let api: ApiResponse = serde_json::from_slice(&bytes)
+        if !status.is_success() {
+            return Err(api_error(status, &bytes));
+        }
+        let mut page_releases: Vec<GitHubRelease> = serde_json::from_slice(&bytes)
             .map_err(|e| format!("invalid release API response: {e}"))?;
-        let repository = api
-            .repositories
-            .into_iter()
-            .find(|r| {
-                r.owner == REPOSITORY_OWNER && r.repo == REPOSITORY_NAME && r.exposure == "public"
-            })
-            .ok_or_else(|| {
-                format!("{REPOSITORY_OWNER}/{REPOSITORY_NAME} is not in the release API response")
-            })?;
-        stale |= repository.stale;
-        let count = repository.releases.len();
-        releases.extend(repository.releases);
-        if count < RELEASE_PAGE_SIZE {
-            return Ok(ApiRepository {
-                owner: REPOSITORY_OWNER.into(),
-                repo: REPOSITORY_NAME.into(),
-                exposure: "public".into(),
-                stale,
-                releases,
-            });
+        let count = page_releases.len();
+        releases.append(&mut page_releases);
+        if count < RELEASE_PAGE_SIZE as usize {
+            return Ok(releases);
         }
     }
     Err(format!(
@@ -171,13 +146,29 @@ async fn fetch_repository(client: &reqwest::Client, base: &Url) -> Result<ApiRep
     ))
 }
 
+/// Turns a GitHub error body into a readable message when the API supplies one.
+fn api_error(status: reqwest::StatusCode, bytes: &[u8]) -> String {
+    #[derive(Deserialize)]
+    struct ApiError {
+        message: Option<String>,
+    }
+    let message = serde_json::from_slice::<ApiError>(bytes)
+        .ok()
+        .and_then(|e| e.message)
+        .filter(|m| !m.is_empty());
+    match message {
+        Some(message) => format!("release API returned {status}: {message}"),
+        None => format!("release API returned {status}"),
+    }
+}
+
 /// Keeps published, stable releases whose tags are Ferocast versions. Relative
 /// download links are resolved against the API so the download step is unchanged.
-fn manifest_from_repository(repository: &ApiRepository, base: &Url) -> Result<Manifest, String> {
-    let mut releases = Vec::new();
+fn manifest_from_releases(releases: &[GitHubRelease], base: &Url) -> Result<Manifest, String> {
+    let mut entries = Vec::new();
     let mut latest: Option<(ComparableVersion, String)> = None;
-    for release in &repository.releases {
-        if release.prerelease || release.published_at.is_none() {
+    for release in releases {
+        if release.draft || release.prerelease || release.published_at.is_none() {
             continue;
         }
         let version = release
@@ -191,7 +182,7 @@ fn manifest_from_repository(repository: &ApiRepository, base: &Url) -> Result<Ma
             .assets
             .iter()
             .map(|asset| {
-                let url = base.join(&asset.download_url).map_err(|e| {
+                let url = base.join(&asset.browser_download_url).map_err(|e| {
                     format!("asset {} has an invalid download URL: {e}", asset.name)
                 })?;
                 Ok(Asset {
@@ -208,15 +199,17 @@ fn manifest_from_repository(repository: &ApiRepository, base: &Url) -> Result<Ma
         {
             latest = Some((parsed, version.to_string()));
         }
-        releases.push(Release {
+        entries.push(Release {
             version: version.to_string(),
             assets,
         });
     }
-    let (_, latest) = latest.ok_or_else(|| {
-        format!("no published releases are available for {REPOSITORY_OWNER}/{REPOSITORY_NAME}")
-    })?;
-    Ok(Manifest { latest, releases })
+    let (_, latest) = latest
+        .ok_or_else(|| "no published GitHub releases are available for ferocast".to_string())?;
+    Ok(Manifest {
+        latest,
+        releases: entries,
+    })
 }
 
 fn select_update(
@@ -238,7 +231,6 @@ fn select_update(
         asset_url: None,
         expected_sha: None,
         expected_size: None,
-        stale: false,
     };
     if !available {
         return Ok(result);
@@ -315,9 +307,6 @@ async fn run_with_exe(
     }
 
     println!("update available: {} -> {}", info.current, info.latest);
-    if info.stale {
-        println!("warning: the release API reports stale data; a newer release may exist");
-    }
 
     let asset_name = info
         .asset_name
@@ -331,6 +320,12 @@ async fn run_with_exe(
         .send()
         .await
         .map_err(|e| format!("download failed: {}", e.without_url()))?;
+    if !resp.status().is_success() {
+        return Err(format!(
+            "download failed: server returned {}",
+            resp.status()
+        ));
+    }
     let bytes = read_limited(resp, MAX_UPDATE_BYTES, "update archive").await?;
     if let Some(expected) = info.expected_size
         && bytes.len() as u64 != expected
@@ -411,9 +406,6 @@ async fn read_limited(
     max: u64,
     label: &str,
 ) -> Result<Vec<u8>, String> {
-    if !resp.status().is_success() {
-        return Err(format!("server returned {}", resp.status()));
-    }
     if let Some(size) = resp.content_length()
         && size > max
     {
@@ -886,15 +878,19 @@ mod tests {
         assert!(script.contains("Set-Content -LiteralPath $log"));
     }
 
-    const DOWNLOAD_PATH: &str = "/v1/public/releases/loopthread/ferocast/assets/456/download";
+    const DOWNLOAD_PATH: &str = "/download";
 
     fn api_asset(name: &str, size: usize) -> serde_json::Value {
+        api_asset_with_url(name, size, DOWNLOAD_PATH)
+    }
+
+    fn api_asset_with_url(name: &str, size: usize, url: &str) -> serde_json::Value {
         serde_json::json!({
             "id": 456,
             "name": name,
             "size": size,
             "content_type": "application/gzip",
-            "download_url": DOWNLOAD_PATH,
+            "browser_download_url": url,
             "download_count": 0,
         })
     }
@@ -904,27 +900,12 @@ mod tests {
             "id": 1,
             "tag_name": tag,
             "name": tag,
+            "draft": false,
             "prerelease": false,
             "created_at": "2026-11-20T09:00:00Z",
             "published_at": "2026-11-21T09:00:00Z",
             "body": "",
-            "author": {"login": "maintainer"},
-            "download_count": 0,
             "assets": assets,
-        })
-    }
-
-    fn api_repository(releases: Vec<serde_json::Value>) -> serde_json::Value {
-        serde_json::json!({
-            "repositories": [{
-                "owner": "loopthread",
-                "repo": "ferocast",
-                "exposure": "public",
-                "description": "test",
-                "refreshed_at": "2026-11-26T00:00:00Z",
-                "stale": false,
-                "releases": releases,
-            }]
         })
     }
 
@@ -948,14 +929,15 @@ mod tests {
         let target = target_triple().unwrap();
         let latest = "0.2.0";
         let name = format!("ferocast-{latest}-{target}.{ext}");
-        let api = api_repository(vec![api_release(
+        let download_url = format!("http://{addr}{DOWNLOAD_PATH}");
+        let api = serde_json::Value::Array(vec![api_release(
             &format!("v{latest}"),
-            vec![api_asset(&name, archive.len())],
+            vec![api_asset_with_url(&name, archive.len(), &download_url)],
         )])
         .to_string();
         let app = Router::new()
             .route(
-                "/v1/public/releases",
+                "/releases",
                 get(move || {
                     let body = api.clone();
                     async move { body }
@@ -971,16 +953,15 @@ mod tests {
         let server = tokio::spawn(async move {
             axum::serve(listener, app).await.unwrap();
         });
-        (format!("http://{addr}/v1/public/releases"), server)
+        (format!("http://{addr}/releases"), server)
     }
 
-    fn repository_from(value: serde_json::Value) -> ApiRepository {
-        let mut api: ApiResponse = serde_json::from_value(value).unwrap();
-        api.repositories.remove(0)
+    fn releases_from(value: serde_json::Value) -> Vec<GitHubRelease> {
+        serde_json::from_value(value).unwrap()
     }
 
     fn api_base() -> Url {
-        Url::parse("https://releases.loopthread.dev/v1/public/releases").unwrap()
+        Url::parse("https://api.github.com/repos/loopthread/ferocast/releases").unwrap()
     }
 
     #[test]
@@ -993,16 +974,19 @@ mod tests {
         };
         let mut prerelease = api_release("v8.0.0", vec![asset("8.0.0")]);
         prerelease["prerelease"] = serde_json::json!(true);
+        let mut draft = api_release("v7.0.0", vec![asset("7.0.0")]);
+        draft["draft"] = serde_json::json!(true);
         let mut unpublished = api_release("v9.0.0", vec![asset("9.0.0")]);
         unpublished["published_at"] = serde_json::Value::Null;
-        let repository = repository_from(api_repository(vec![
+        let releases = releases_from(serde_json::Value::Array(vec![
             api_release("v0.2.0", vec![asset("0.2.0")]),
             prerelease,
+            draft,
             unpublished,
             api_release("v0.1.5", vec![asset("0.1.5")]),
         ]));
 
-        let manifest = manifest_from_repository(&repository, &api_base()).unwrap();
+        let manifest = manifest_from_releases(&releases, &api_base()).unwrap();
         assert_eq!(manifest.latest, "0.2.0");
         let update =
             select_update(&manifest, "0.1.0", "x86_64-unknown-linux-gnu", "tar.gz").unwrap();
@@ -1015,62 +999,56 @@ mod tests {
 
     #[test]
     fn resolves_relative_download_urls_and_accepts_size_without_checksum() {
-        let repository = repository_from(api_repository(vec![api_release(
+        let releases = releases_from(serde_json::Value::Array(vec![api_release(
             "v0.2.0",
             vec![api_asset(
                 "ferocast-0.2.0-x86_64-unknown-linux-gnu.tar.gz",
                 123,
             )],
         )]));
-        let manifest = manifest_from_repository(&repository, &api_base()).unwrap();
+        let manifest = manifest_from_releases(&releases, &api_base()).unwrap();
         let update =
             select_update(&manifest, "0.1.0", "x86_64-unknown-linux-gnu", "tar.gz").unwrap();
         assert_eq!(
             update.asset_url.as_deref(),
-            Some(
-                "https://releases.loopthread.dev/v1/public/releases/loopthread/ferocast/assets/456/download"
-            )
+            Some("https://api.github.com/download")
         );
         assert_eq!(update.expected_size, Some(123));
         assert!(update.expected_sha.is_none());
     }
 
     #[test]
-    fn parses_the_documented_release_api_schema() {
-        let sample = serde_json::json!({
-            "repositories": [{
-                "owner": "loopthread",
-                "repo": "ferocast",
-                "exposure": "public",
-                "description": "Desktop tools and installers",
-                "refreshed_at": "2026-11-24T12:00:00Z",
-                "stale": false,
-                "releases": [{
-                    "id": 123,
-                    "tag_name": "v1.2.3",
-                    "name": "Version 1.2.3",
-                    "prerelease": false,
-                    "created_at": "2026-11-20T09:00:00Z",
-                    "published_at": "2026-11-21T09:00:00Z",
-                    "body": "Release notes",
-                    "author": {"login": "maintainer"},
-                    "download_count": 2,
-                    "assets": [{
-                        "id": 456,
-                        "name": "ferocast-1.2.3-x86_64-unknown-linux-gnu.tar.gz",
-                        "size": 12345678,
-                        "content_type": "application/gzip",
-                        "download_url": "/v1/public/releases/loopthread/ferocast/assets/456/download",
-                        "download_count": 2
-                    }]
-                }]
+    fn parses_the_github_releases_response() {
+        let hex = "3f9a2c4e1b7d8a60f5c2e9b1d4a7f08e6c3b2d9a1f5e7c8b0d4a6e2f9c1b3d57";
+        let sample = serde_json::json!([{
+            "id": 123,
+            "tag_name": "v1.2.3",
+            "name": "Version 1.2.3",
+            "draft": false,
+            "prerelease": false,
+            "created_at": "2026-11-20T09:00:00Z",
+            "published_at": "2026-11-21T09:00:00Z",
+            "body": "Release notes",
+            "assets": [{
+                "id": 456,
+                "name": "ferocast-1.2.3-x86_64-unknown-linux-gnu.tar.gz",
+                "size": 12345678,
+                "content_type": "application/gzip",
+                "browser_download_url":
+                    "https://github.com/loopthread/ferocast/releases/download/v1.2.3/ferocast-1.2.3-x86_64-unknown-linux-gnu.tar.gz",
+                "download_count": 2,
+                "digest": format!("sha256:{hex}")
             }]
-        });
-        let repository = repository_from(sample);
-        let manifest = manifest_from_repository(&repository, &api_base()).unwrap();
+        }]);
+        let releases = releases_from(sample);
+        let manifest = manifest_from_releases(&releases, &api_base()).unwrap();
         assert_eq!(manifest.latest, "1.2.3");
         assert_eq!(manifest.releases[0].assets[0].size, 12345678);
-        assert!(manifest.releases[0].assets[0].digest.is_none());
+        let expected = format!("sha256:{hex}");
+        assert_eq!(
+            manifest.releases[0].assets[0].digest.as_deref(),
+            Some(expected.as_str())
+        );
     }
 
     #[test]
@@ -1093,26 +1071,21 @@ mod tests {
     #[test]
     fn selects_the_published_digest_for_the_matching_asset() {
         let hex = "3f9a2c4e1b7d8a60f5c2e9b1d4a7f08e6c3b2d9a1f5e7c8b0d4a6e2f9c1b3d57";
-        let repository = repository_from(serde_json::json!({
-            "repositories": [{
-                "owner": "loopthread",
-                "repo": "ferocast",
-                "exposure": "public",
-                "releases": [{
-                    "tag_name": "v1.2.3",
-                    "prerelease": false,
-                    "published_at": "2026-11-21T09:00:00Z",
-                    "assets": [{
-                        "id": 456,
-                        "name": "ferocast-1.2.3-x86_64-unknown-linux-gnu.tar.gz",
-                        "size": 12345678,
-                        "digest": format!("sha256:{hex}"),
-                        "download_url": "/v1/public/releases/loopthread/ferocast/assets/456/download"
-                    }]
-                }]
+        let releases = releases_from(serde_json::json!([{
+            "tag_name": "v1.2.3",
+            "draft": false,
+            "prerelease": false,
+            "published_at": "2026-11-21T09:00:00Z",
+            "assets": [{
+                "id": 456,
+                "name": "ferocast-1.2.3-x86_64-unknown-linux-gnu.tar.gz",
+                "size": 12345678,
+                "digest": format!("sha256:{hex}"),
+                "browser_download_url":
+                    "https://github.com/loopthread/ferocast/releases/download/v1.2.3/ferocast-1.2.3-x86_64-unknown-linux-gnu.tar.gz"
             }]
-        }));
-        let manifest = manifest_from_repository(&repository, &api_base()).unwrap();
+        }]));
+        let manifest = manifest_from_releases(&releases, &api_base()).unwrap();
         let update =
             select_update(&manifest, "1.0.0", "x86_64-unknown-linux-gnu", "tar.gz").unwrap();
         assert_eq!(update.expected_sha.as_deref(), Some(hex));
@@ -1120,9 +1093,9 @@ mod tests {
 
     #[test]
     fn reports_when_no_published_releases_exist() {
-        let repository = repository_from(api_repository(vec![]));
-        let error = manifest_from_repository(&repository, &api_base()).unwrap_err();
-        assert!(error.contains("no published releases"), "{error}");
+        let releases = releases_from(serde_json::Value::Array(vec![]));
+        let error = manifest_from_releases(&releases, &api_base()).unwrap_err();
+        assert!(error.contains("no published"), "{error}");
     }
 
     #[tokio::test]
@@ -1132,7 +1105,7 @@ mod tests {
             .collect();
         let newest = vec![api_release("v0.1.0", vec![])];
         let app = Router::new().route(
-            "/v1/public/releases",
+            "/releases",
             get(
                 move |axum::extract::Query(query): axum::extract::Query<
                     std::collections::HashMap<String, String>,
@@ -1140,18 +1113,17 @@ mod tests {
                     let older = older.clone();
                     let newest = newest.clone();
                     async move {
-                        let offset: usize = query
-                            .get("offset")
+                        let page: u32 = query.get("page").and_then(|v| v.parse().ok()).unwrap_or(0);
+                        let per_page: u32 = query
+                            .get("per_page")
                             .and_then(|v| v.parse().ok())
                             .unwrap_or(0);
-                        let limit: usize =
-                            query.get("limit").and_then(|v| v.parse().ok()).unwrap_or(0);
-                        let releases = match (limit == RELEASE_PAGE_SIZE, offset) {
+                        let releases = match (per_page == RELEASE_PAGE_SIZE, page) {
                             (false, _) => vec![],
-                            (true, 0) => older,
+                            (true, 1) => older,
                             (true, _) => newest,
                         };
-                        axum::Json(api_repository(releases))
+                        axum::Json(serde_json::Value::Array(releases))
                     }
                 },
             ),
@@ -1162,12 +1134,12 @@ mod tests {
             axum::serve(listener, app).await.unwrap();
         });
 
-        let base = Url::parse(&format!("http://{addr}/v1/public/releases")).unwrap();
-        let repository = fetch_repository(&reqwest::Client::new(), &base)
+        let base = Url::parse(&format!("http://{addr}/releases")).unwrap();
+        let releases = fetch_releases(&reqwest::Client::new(), &base)
             .await
             .unwrap();
-        assert_eq!(repository.releases.len(), RELEASE_PAGE_SIZE + 1);
-        let manifest = manifest_from_repository(&repository, &base).unwrap();
+        assert_eq!(releases.len(), RELEASE_PAGE_SIZE as usize + 1);
+        let manifest = manifest_from_releases(&releases, &base).unwrap();
         assert_eq!(manifest.latest, "0.1.0");
         server.abort();
     }

@@ -3,7 +3,7 @@ use std::net::IpAddr;
 use clap::Parser;
 
 /// Source of truth for release information used by both the CLI and the web UI.
-pub const DEFAULT_UPDATE_URL: &str = "https://releases.loopthread.dev/v1/public/releases";
+pub const DEFAULT_UPDATE_URL: &str = "https://api.github.com/repos/loopthread/ferocast/releases";
 
 #[derive(Parser, Debug, Clone)]
 #[command(name = "ferocast", version)]
@@ -30,7 +30,7 @@ pub struct Args {
     #[arg(long)]
     pub update_check: bool,
 
-    /// URL of the public release API endpoint.
+    /// URL of the GitHub releases API endpoint.
     #[arg(long, default_value = DEFAULT_UPDATE_URL)]
     pub update_url: String,
 
@@ -57,11 +57,11 @@ mod tests {
     use clap::Parser;
 
     #[test]
-    fn default_update_url_is_the_public_release_endpoint() {
+    fn default_update_url_is_the_github_releases_endpoint() {
         let args = Args::parse_from(["ferocast"]);
         assert_eq!(
             args.update_url,
-            "https://releases.loopthread.dev/v1/public/releases"
+            "https://api.github.com/repos/loopthread/ferocast/releases"
         );
     }
 }

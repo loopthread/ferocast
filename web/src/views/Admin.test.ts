@@ -146,7 +146,6 @@ describe("Admin system tab", () => {
         latest: "2.0.0",
         available: true,
         asset_name: "ferocast-2.0.0.zip",
-        stale: false,
         checked_at: 1700000000,
       }),
     );
@@ -173,7 +172,6 @@ describe("Admin system tab", () => {
         latest: "1.0.0",
         available: false,
         asset_name: null,
-        stale: true,
         checked_at: 1700000000,
       }),
     );
@@ -187,7 +185,6 @@ describe("Admin system tab", () => {
     await flushPromises();
 
     expect(w.text()).toContain("You're up to date.");
-    expect(w.text()).toContain("stale repository data");
     w.unmount();
   });
 
@@ -222,7 +219,6 @@ describe("Admin system tab", () => {
       latest: "1.0.0",
       available: false,
       asset_name: null,
-      stale: false,
       checked_at: 1700000000,
     });
     vi.stubGlobal("fetch", fetchMock);

@@ -50,7 +50,6 @@ export type UpdateStatus = {
   latest: string;
   available: boolean;
   asset_name: string | null;
-  stale: boolean;
   checked_at: number;
 };
 

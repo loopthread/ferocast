@@ -49,11 +49,6 @@ async fn main() {
             Ok(info) => {
                 println!("current version: {}", info.current);
                 println!("latest version:  {}", info.latest);
-                if info.stale {
-                    println!(
-                        "warning: the release API reports stale data; a newer release may exist"
-                    );
-                }
                 if info.available {
                     println!("update available: yes");
                     if let Some(name) = info.asset_name {

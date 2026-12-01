@@ -161,7 +161,7 @@
       <div class="border-t border-white/5 pt-4 space-y-3">
         <h2 class="section-title !mb-1">Updates</h2>
         <p class="help">
-          Checks the public release API for a newer version. Applying one still requires stopping
+          Checks GitHub for a newer release. Applying one still requires stopping
           ferocast and running <code>ferocast --update</code>.
         </p>
         <div class="flex gap-2 flex-wrap">
@@ -177,9 +177,6 @@
             run <code>ferocast --update</code>.
           </div>
           <div v-else class="notice-ok">You're up to date.</div>
-          <div v-if="updateStatus.stale" class="help">
-            The release API reports stale repository data; a newer release may exist.
-          </div>
           <div class="help">Last checked {{ formatCheckedAt(updateStatus.checked_at) }}.</div>
         </div>
         <div class="border-t border-white/5 pt-3 space-y-2">

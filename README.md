@@ -12,7 +12,7 @@ Ferocast is a self-hosted media library and BitTorrent streamer. Add torrents, o
 - Resume tracking and a "Continue watching" row
 - Per-user libraries and torrent ownership
 - Disk or memory torrent cache, configurable size limit and read-ahead buffer
-- HTTP with an optional HTTPS listener, proxy support, database backup/restore, and self-update
+- HTTP with an optional HTTPS listener, proxy support, database backup/restore, and self-update from GitHub releases
 
 There is no transcoding. Playback uses the browser's native video support, so unsupported codecs may not play.
 
@@ -22,6 +22,12 @@ Build the image from this repository:
 
 ```bash
 docker build -t ferocast .
+```
+
+Released versions are also published as multi-arch images, so you can pull one instead:
+
+```bash
+docker pull ghcr.io/loopthread/ferocast:latest
 ```
 
 Run it with a persistent data volume:
@@ -110,7 +116,7 @@ ferocast [OPTIONS]
 --open                    Open the web UI in the default browser after startup
 --update-check            Check for an update and exit
 --update                  Apply an available update and exit
---update-url <URL>        Override the release API endpoint
+--update-url <URL>        Override the GitHub releases API endpoint
 ```
 
 For a reverse proxy deployment, pass `--trusted-proxy` so rate limiting sees the real client address.
@@ -123,8 +129,8 @@ Enable HTTPS in the Admin Console. If certificate and key paths are left blank, 
 
 - **Backup** in the Admin Console downloads the SQLite database. The torrent cache is not included. Back up before upgrading.
 - **Restore** uploads and validates a database, then stages it for the next restart.
-- Standalone installs can run `ferocast --update-check` at any time. Stop the server before running `ferocast --update`.
-- Docker users should rebuild the image rather than self-updating inside the container.
+- Updates are read from the project's GitHub releases. Standalone installs can run `ferocast --update-check` at any time; stop the server before running `ferocast --update`, which downloads the asset for your platform and replaces the binary after keeping a `.bak` copy.
+- Docker users should pull or rebuild the image rather than self-updating inside the container.
 
 ## API and integrations
 
@@ -143,4 +149,4 @@ Enable HTTPS in the Admin Console. If certificate and key paths are left blank, 
 
 ## Development
 
-See [AGENTS.md](AGENTS.md) for build order, tests, architecture, and repository-specific gotchas.
+Pull requests and pushes to `main` run the test suite in GitHub Actions. See [AGENTS.md](AGENTS.md) for build order, tests, release steps, architecture, and repository-specific gotchas.

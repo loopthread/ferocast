@@ -21,8 +21,6 @@ pub struct UpdateStatus {
     pub latest: String,
     pub available: bool,
     pub asset_name: Option<String>,
-    /// The release API's repository data may be out of date.
-    pub stale: bool,
     /// Unix seconds when this result was fetched.
     pub checked_at: i64,
 }
@@ -71,7 +69,6 @@ async fn cached_status(state: &AppState, force: bool) -> Result<UpdateStatus, Se
         latest: info.latest,
         available: info.available,
         asset_name: info.asset_name,
-        stale: info.stale,
         checked_at: now_secs(),
     };
     *cache = Some(CachedUpdate {
@@ -87,7 +84,7 @@ pub async fn refresh_update_cache(state: &AppState) {
     let _ = cached_status(state, true).await;
 }
 
-/// Checks the public release API using the current proxy settings. This only
+/// Checks the GitHub releases API using the current proxy settings. This only
 /// reports status; applying an update still requires stopping the server and
 /// running `ferocast --update`.
 #[utoipa::path(

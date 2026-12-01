@@ -1,0 +1,5 @@
+[toolchain]
+# Patch-pinned to the 1.99 series used by the rust:1.99-bookworm builder in the Dockerfile.
+channel = "1.99.1"
+components = ["clippy", "rustfmt"]
+profile = "minimal"

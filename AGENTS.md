@@ -1,0 +1,45 @@
+# AGENTS.md
+
+Ferocast is a self-hosted media library and BitTorrent streamer: an Axum 0.8 Rust backend with a Vue 3 SPA that is embedded into the binary at compile time.
+
+## Build and verify
+
+- `web/dist` is gitignored. If it is missing, every Rust build/check/test fails in `src/web.rs` because `RustEmbed` cannot find the folder. Build it first:
+  ```
+  cd web && corepack enable && pnpm install --frozen-lockfile && pnpm build
+  ```
+- Rebuild the frontend after UI/asset changes; `cargo` embeds the current `web/dist`, so the binary otherwise serves stale files.
+- Rust checks: `cargo fmt --check`, `cargo clippy --all-targets`, `cargo test`.
+- Focused Rust test: `cargo test <name>`; HTTP integration tests only: `cargo test --test api <name>`.
+- Frontend tests: `cd web && pnpm test` (Vitest + happy-dom). Single file: `pnpm test src/views/Settings.test.ts`. `pnpm build` also type-checks with `vue-tsc`.
+- Node engines are `^22.22.2 || ^24.15.0 || >=26.0.0`; pnpm is pinned via `packageManager` in `web/package.json`.
+- There is no CI or task runner; the commands above are the source of truth.
+
+## Run locally
+
+- `cargo run -- --data-dir /tmp/ferocast-dev` (defaults: `0.0.0.0:8090`; without `--data-dir`, the OS data directory plus `ferocast`).
+- First launch creates an `admin` user and prints a random password once. The database is `<data-dir>/ferocast.db`; torrent cache is `<data-dir>/cache`; generated TLS certs go in `<data-dir>/tls`.
+- Frontend dev server: start the backend, then `cd web && pnpm dev`. Vite proxies `/api`, `/mcp`, `/stream`, `/play`, `/subs`, and other backend paths to `127.0.0.1:8090`; add new top-level backend prefixes to `web/vite.config.ts`.
+- `TMDB_API_KEY` is used when `settings.tmdb.api_key` is empty. `RUST_LOG` controls logging.
+
+## Architecture
+
+- `src/main.rs` bootstraps the server. `src/router.rs` owns all route registration. `src/state.rs` (`AppState`) holds the torrent service, SQLite storage, settings, and the library-link lock.
+- `src/handlers/*` are HTTP handlers. `src/services/torrent.rs` defines the `TorrentService` trait; `librqbit.rs` is production and `mock.rs` is for tests. Adding a required trait method means updating `MockTorrentService` too.
+- `src/storage/sqlite.rs` uses one serialized SQLite connection (semaphore plus `spawn_blocking`). There is no migration framework: schema setup is `CREATE TABLE IF NOT EXISTS` plus idempotent `ALTER TABLE` statements in `Storage::new`; add new tables/columns there.
+- `src/openapi.rs` is the utoipa spec (Swagger at `/swagger-ui`, JSON at `/api-docs/openapi.json`).
+- SPA code is in `web/src` (Vue 3, Vue Router, Tailwind 4). `@/` aliases `web/src`; `web/src/api.ts` is the shared same-origin fetch wrapper.
+
+## Route and API gotchas
+
+- Use Axum 0.8 path syntax: `/{hash}` and `/{*path}`. The older `:hash` syntax will not match.
+- Unmatched paths fall back to `index.html` (HTTP 200), so a mistyped API URL can look like a successful HTML response instead of a 404.
+- Adding a route requires updating all of: `src/router.rs`, the handler's `#[utoipa::path]`, the `paths(...)` list in `src/openapi.rs`, and `ROUTED_PATHS` in that file's test (it asserts every route is documented).
+- Protected routes accept a Bearer token, `?token=`, or session cookie. Admin access is enforced by path prefix in `src/auth.rs::ADMIN_PATHS`; new admin endpoints must be added there or checked explicitly in the handler.
+- API errors are JSON `{"error": "..."}`. `ServiceError::Internal` logs details and returns only `internal error`.
+- `/mcp` is an admin-only JSON-RPC-over-POST endpoint, not an SSE or streamable MCP server.
+
+## Tests
+
+- `tests/api.rs` drives the real router with `MockTorrentService` and a fresh temporary SQLite database per test; auth defaults to `Bearer test-admin-token`. Add end-to-end HTTP behavior there.
+- Unit tests are `#[cfg(test)] mod tests` in source files. The suite needs no network or external services.

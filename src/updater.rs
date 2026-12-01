@@ -11,11 +11,12 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use tar::Archive;
 
-/// Updates are small today, but cap downloads so a bad manifest or compromised
-/// update server cannot make the process allocate an unbounded amount of memory.
+/// Updates are small today, but cap downloads so bad release metadata or a
+/// compromised update server cannot make the process allocate an unbounded
+/// amount of memory.
 const MAX_UPDATE_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_BINARY_BYTES: u64 = 256 * 1024 * 1024;
-/// Release pages include release notes, so they are much larger than a bare manifest.
+/// Release pages include release notes, so they are much larger than a list of assets.
 const MAX_API_RESPONSE_BYTES: u64 = 8 * 1024 * 1024;
 /// GitHub returns at most 100 releases per page.
 const RELEASE_PAGE_SIZE: u32 = 100;
@@ -129,12 +130,12 @@ async fn fetch_releases(
             .await
             .map_err(|e| format!("request failed: {}", e.without_url()))?;
         let status = resp.status();
-        let bytes = read_limited(resp, MAX_API_RESPONSE_BYTES, "release API response").await?;
+        let bytes = read_limited(resp, MAX_API_RESPONSE_BYTES, "GitHub releases response").await?;
         if !status.is_success() {
             return Err(api_error(status, &bytes));
         }
         let mut page_releases: Vec<GitHubRelease> = serde_json::from_slice(&bytes)
-            .map_err(|e| format!("invalid release API response: {e}"))?;
+            .map_err(|e| format!("invalid GitHub releases response: {e}"))?;
         let count = page_releases.len();
         releases.append(&mut page_releases);
         if count < RELEASE_PAGE_SIZE as usize {
@@ -157,8 +158,8 @@ fn api_error(status: reqwest::StatusCode, bytes: &[u8]) -> String {
         .and_then(|e| e.message)
         .filter(|m| !m.is_empty());
     match message {
-        Some(message) => format!("release API returned {status}: {message}"),
-        None => format!("release API returned {status}"),
+        Some(message) => format!("GitHub releases API returned {status}: {message}"),
+        None => format!("GitHub releases API returned {status}"),
     }
 }
 
@@ -340,9 +341,7 @@ async fn run_with_exe(
             verify_checksum(&bytes, expected)?;
             println!("checksum verified");
         }
-        None => println!(
-            "warning: the release API published no checksum; verified the download size only"
-        ),
+        None => println!("warning: GitHub published no checksum; verified the download size only"),
     }
 
     // Extract next to the current executable so the final rename stays on the

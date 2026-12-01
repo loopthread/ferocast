@@ -93,7 +93,7 @@ pub async fn refresh_update_cache(state: &AppState) {
     params(("force" = Option<bool>, Query)),
     responses(
         (status = 200, body = UpdateStatus),
-        (status = 502, description = "Release API unavailable")
+        (status = 502, description = "GitHub releases API unavailable")
     ),
     security(("bearerAuth" = []))
 )]

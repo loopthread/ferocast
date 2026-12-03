@@ -15,6 +15,7 @@ concurrency:
 jobs:
   web:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
@@ -47,6 +48,7 @@ jobs:
 
   fmt:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - run: cargo fmt --check
@@ -54,6 +56,7 @@ jobs:
   rust:
     runs-on: ubuntu-latest
     needs: web
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
@@ -73,6 +76,7 @@ jobs:
   openapi:
     runs-on: ubuntu-latest
     needs: web
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with:
@@ -160,6 +164,7 @@ jobs:
         os: [macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     needs: web
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
 

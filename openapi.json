@@ -1,0 +1,3212 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "ferocast",
+    "description": "",
+    "license": {
+      "name": ""
+    },
+    "version": "0.1.1"
+  },
+  "paths": {
+    "/api/v1/admin/backup": {
+      "get": {
+        "tags": [
+          "handlers::admin"
+        ],
+        "summary": "Streams a consistent snapshot of `ferocast.db`. Library links, settings,\nusers, and progress all live in that database.",
+        "operationId": "backup",
+        "responses": {
+          "200": {
+            "description": "SQLite database backup",
+            "content": {
+              "application/octet-stream": {}
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/admin/restore": {
+      "post": {
+        "tags": [
+          "handlers::admin"
+        ],
+        "summary": "Stages an uploaded backup for the next startup. The file is validated and\nnever swapped into place while the current database connection is open.",
+        "operationId": "restore",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "string"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid backup"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/auth/login": {
+      "post": {
+        "tags": [
+          "handlers::auth"
+        ],
+        "operationId": "login",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LoginReq"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthResp"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "429": {
+            "description": "Too many requests"
+          }
+        }
+      }
+    },
+    "/api/v1/auth/logout": {
+      "post": {
+        "tags": [
+          "handlers::auth"
+        ],
+        "operationId": "logout",
+        "responses": {
+          "204": {
+            "description": "Logged out"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/auth/me": {
+      "get": {
+        "tags": [
+          "handlers::auth"
+        ],
+        "operationId": "me",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MeResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/auth/options": {
+      "get": {
+        "tags": [
+          "handlers::auth"
+        ],
+        "operationId": "options",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthOptions"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/password": {
+      "put": {
+        "tags": [
+          "handlers::auth"
+        ],
+        "summary": "Changes the caller's own password. Other sessions for the account are\nsigned out; the session making the request stays signed in.",
+        "operationId": "change_password",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PasswordReq"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Password changed"
+          },
+          "400": {
+            "description": "New password is empty"
+          },
+          "403": {
+            "description": "Current password is wrong"
+          },
+          "429": {
+            "description": "Too many attempts"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/auth/sessions": {
+      "get": {
+        "tags": [
+          "handlers::auth"
+        ],
+        "operationId": "sessions",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/SessionView"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/auth/sessions/revoke": {
+      "post": {
+        "tags": [
+          "handlers::auth"
+        ],
+        "operationId": "revoke_sessions",
+        "responses": {
+          "204": {
+            "description": "Other sessions revoked"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/auth/sessions/{prefix}": {
+      "delete": {
+        "tags": [
+          "handlers::auth"
+        ],
+        "operationId": "revoke_session",
+        "parameters": [
+          {
+            "name": "prefix",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Session revoked"
+          },
+          "404": {
+            "description": "No matching session"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/auth/signup": {
+      "post": {
+        "tags": [
+          "handlers::auth"
+        ],
+        "operationId": "signup",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SignupReq"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthResp"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Sign up disabled"
+          },
+          "429": {
+            "description": "Too many requests"
+          }
+        }
+      }
+    },
+    "/api/v1/auth/users": {
+      "get": {
+        "tags": [
+          "handlers::auth"
+        ],
+        "operationId": "list",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/UserView"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "handlers::auth"
+        ],
+        "operationId": "add",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UserReq"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid input"
+          },
+          "409": {
+            "description": "Username taken"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/auth/users/{username}": {
+      "delete": {
+        "tags": [
+          "handlers::auth"
+        ],
+        "operationId": "remove",
+        "parameters": [
+          {
+            "name": "username",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/media": {
+      "get": {
+        "tags": [
+          "handlers::media"
+        ],
+        "operationId": "list",
+        "parameters": [
+          {
+            "name": "search",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "tag",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/MediaItem"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "handlers::media"
+        ],
+        "operationId": "create",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateMediaReq"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MediaItem"
+                }
+              }
+            }
+          },
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MediaItem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/media/by_tmdb": {
+      "get": {
+        "tags": [
+          "handlers::media"
+        ],
+        "operationId": "media_by_tmdb",
+        "parameters": [
+          {
+            "name": "query",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "media_type",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/MediaItem"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/media/continue": {
+      "get": {
+        "tags": [
+          "handlers::media"
+        ],
+        "operationId": "continue_watching",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ContinueWatchingItem"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/media/{id}": {
+      "get": {
+        "tags": [
+          "handlers::media"
+        ],
+        "operationId": "get",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MediaItem"
+                }
+              }
+            }
+          },
+          "404": {}
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "handlers::media"
+        ],
+        "operationId": "update",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateMediaReq"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MediaItem"
+                }
+              }
+            }
+          },
+          "404": {}
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "handlers::media"
+        ],
+        "operationId": "delete",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "404": {}
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/media/{id}/torrents": {
+      "post": {
+        "tags": [
+          "handlers::media"
+        ],
+        "operationId": "link_torrent",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LinkTorrentRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {},
+          "403": {},
+          "404": {}
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/media/{id}/torrents/{hash}": {
+      "delete": {
+        "tags": [
+          "handlers::media"
+        ],
+        "operationId": "unlink_torrent",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "hash",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {}
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/settings": {
+      "get": {
+        "tags": [
+          "handlers::settings"
+        ],
+        "operationId": "get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppSettings"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "handlers::settings"
+        ],
+        "operationId": "set",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AppSettings"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppSettings"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/stream-tokens": {
+      "post": {
+        "tags": [
+          "handlers::stream"
+        ],
+        "operationId": "mint_token",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StreamTokenReq"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StreamTokenResp"
+                }
+              }
+            }
+          },
+          "404": {},
+          "429": {}
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/tmdb/airing_today": {
+      "get": {
+        "tags": [
+          "handlers::media"
+        ],
+        "operationId": "tmdb_airing_today",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/MediaSearchResult"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/tmdb/cache": {
+      "delete": {
+        "tags": [
+          "handlers::tmdb"
+        ],
+        "operationId": "clear_cache",
+        "responses": {
+          "204": {
+            "description": "Cached TMDB responses removed"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/tmdb/details": {
+      "get": {
+        "tags": [
+          "handlers::media"
+        ],
+        "operationId": "tmdb_details",
+        "parameters": [
+          {
+            "name": "query",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "media_type",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MediaDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/tmdb/now_playing": {
+      "get": {
+        "tags": [
+          "handlers::media"
+        ],
+        "operationId": "tmdb_now_playing",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/MediaSearchResult"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/tmdb/on_the_air": {
+      "get": {
+        "tags": [
+          "handlers::media"
+        ],
+        "operationId": "tmdb_on_the_air",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/MediaSearchResult"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/tmdb/popular": {
+      "get": {
+        "tags": [
+          "handlers::media"
+        ],
+        "operationId": "tmdb_popular",
+        "parameters": [
+          {
+            "name": "media_type",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/MediaSearchResult"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/tmdb/search": {
+      "get": {
+        "tags": [
+          "handlers::media"
+        ],
+        "operationId": "tmdb_search",
+        "parameters": [
+          {
+            "name": "query",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "media_type",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/MediaSearchResult"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/tmdb/settings": {
+      "get": {
+        "tags": [
+          "handlers::tmdb"
+        ],
+        "operationId": "get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TMDBConfig"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "handlers::tmdb"
+        ],
+        "operationId": "set",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TMDBConfig"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TMDBConfig"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/tmdb/top_rated": {
+      "get": {
+        "tags": [
+          "handlers::media"
+        ],
+        "operationId": "tmdb_top_rated",
+        "parameters": [
+          {
+            "name": "media_type",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/MediaSearchResult"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/tmdb/trending": {
+      "get": {
+        "tags": [
+          "handlers::media"
+        ],
+        "operationId": "tmdb_trending",
+        "parameters": [
+          {
+            "name": "media_type",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/MediaSearchResult"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/tmdb/upcoming": {
+      "get": {
+        "tags": [
+          "handlers::media"
+        ],
+        "operationId": "tmdb_upcoming",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/MediaSearchResult"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/torrents": {
+      "get": {
+        "tags": [
+          "handlers::torrents"
+        ],
+        "operationId": "list",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/TorrentInfo"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "handlers::torrents"
+        ],
+        "operationId": "add",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddTorrentRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TorrentInfo"
+                }
+              }
+            }
+          },
+          "403": {}
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/torrents/upload": {
+      "post": {
+        "tags": [
+          "handlers::torrents"
+        ],
+        "operationId": "upload",
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TorrentInfo"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/torrents/{hash}": {
+      "get": {
+        "tags": [
+          "handlers::torrents"
+        ],
+        "operationId": "get",
+        "parameters": [
+          {
+            "name": "hash",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TorrentInfo"
+                }
+              }
+            }
+          },
+          "404": {}
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "handlers::torrents"
+        ],
+        "operationId": "remove",
+        "parameters": [
+          {
+            "name": "hash",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "404": {},
+          "409": {}
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "handlers::torrents"
+        ],
+        "operationId": "update",
+        "parameters": [
+          {
+            "name": "hash",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateTorrentRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TorrentInfo"
+                }
+              }
+            }
+          },
+          "404": {}
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/torrents/{hash}/files": {
+      "get": {
+        "tags": [
+          "handlers::torrents"
+        ],
+        "operationId": "files",
+        "parameters": [
+          {
+            "name": "hash",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/FileInfo"
+                  }
+                }
+              }
+            }
+          },
+          "404": {}
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/torrents/{hash}/stats": {
+      "get": {
+        "tags": [
+          "handlers::torrents"
+        ],
+        "operationId": "stats",
+        "parameters": [
+          {
+            "name": "hash",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TorrentStats"
+                }
+              }
+            }
+          },
+          "404": {}
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/torznab/search": {
+      "get": {
+        "tags": [
+          "handlers::torznab"
+        ],
+        "operationId": "search",
+        "parameters": [
+          {
+            "name": "query",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/TorznabResult"
+                  }
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Every configured indexer failed"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/torznab/test": {
+      "post": {
+        "tags": [
+          "handlers::torznab"
+        ],
+        "operationId": "test",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TorznabConfig"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {}
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/updates/check": {
+      "get": {
+        "tags": [
+          "handlers::admin"
+        ],
+        "summary": "Checks the configured release endpoint using the current proxy settings.\nThis only reports status; applying an update still requires stopping the\nserver and running `ferocast --update`.",
+        "operationId": "check_updates",
+        "parameters": [
+          {
+            "name": "force",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpdateStatus"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "GitHub releases API unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/echo": {
+      "get": {
+        "tags": [
+          "handlers::health"
+        ],
+        "operationId": "echo",
+        "responses": {
+          "200": {}
+        }
+      }
+    },
+    "/health": {
+      "get": {
+        "tags": [
+          "handlers::health"
+        ],
+        "operationId": "health",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Health"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/mcp": {
+      "post": {
+        "tags": [
+          "crate::mcp"
+        ],
+        "operationId": "handle",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {}
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {}
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/play/{hash}/{id}": {
+      "get": {
+        "tags": [
+          "handlers::stream"
+        ],
+        "operationId": "play",
+        "parameters": [
+          {
+            "name": "hash",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {},
+          "206": {},
+          "404": {},
+          "416": {}
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/playlist/all.m3u": {
+      "get": {
+        "tags": [
+          "handlers::playlist"
+        ],
+        "operationId": "all",
+        "responses": {
+          "200": {},
+          "429": {}
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/playlist/{*path}": {
+      "get": {
+        "tags": [
+          "handlers::playlist"
+        ],
+        "operationId": "one",
+        "parameters": [
+          {
+            "name": "path",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {},
+          "404": {},
+          "429": {}
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/ready": {
+      "get": {
+        "tags": [
+          "handlers::health"
+        ],
+        "operationId": "ready",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ready"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Database is unavailable"
+          }
+        }
+      }
+    },
+    "/stream/{hash}/{id}": {
+      "get": {
+        "tags": [
+          "handlers::stream"
+        ],
+        "operationId": "stream",
+        "parameters": [
+          {
+            "name": "hash",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {},
+          "206": {},
+          "404": {},
+          "416": {}
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/subs/{hash}/{id}": {
+      "get": {
+        "tags": [
+          "handlers::subs"
+        ],
+        "operationId": "tracks",
+        "parameters": [
+          {
+            "name": "hash",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "track",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "format",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "encoding",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Tracks discovered for this video. With ?track=N the response is a text/vtt subtitle track.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/SubtitleTrackDto"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "404": {
+            "description": "Video or track not found"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/viewed": {
+      "post": {
+        "tags": [
+          "handlers::viewed"
+        ],
+        "operationId": "mark",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ViewedEntry"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {},
+          "404": {}
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/viewed/{hash}": {
+      "get": {
+        "tags": [
+          "handlers::viewed"
+        ],
+        "operationId": "list",
+        "parameters": [
+          {
+            "name": "hash",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ViewedEntry"
+                  }
+                }
+              }
+            }
+          },
+          "404": {}
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "AddTorrentRequest": {
+        "type": "object",
+        "required": [
+          "link"
+        ],
+        "properties": {
+          "category": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "data": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "link": {
+            "type": "string"
+          },
+          "owner": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "poster": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "AppSettings": {
+        "type": "object",
+        "properties": {
+          "allow_signup": {
+            "type": "boolean",
+            "default": false
+          },
+          "cache": {
+            "$ref": "#/components/schemas/CacheSettings",
+            "default": {
+              "read_ahead_mb": 32,
+              "size_mb": 0,
+              "use_disk": true
+            }
+          },
+          "https": {
+            "$ref": "#/components/schemas/HttpsSettings",
+            "default": {
+              "cert_path": "",
+              "enabled": false,
+              "keep_media_http": false,
+              "key_path": "",
+              "port": 8091,
+              "redirect_http": false
+            }
+          },
+          "proxy": {
+            "$ref": "#/components/schemas/ProxySettings",
+            "default": {
+              "mode": "peers",
+              "url": ""
+            }
+          },
+          "tmdb": {
+            "$ref": "#/components/schemas/TMDBConfig",
+            "default": {
+              "api_key": "",
+              "api_url": "",
+              "cache_hours": 168,
+              "image_url": ""
+            }
+          },
+          "torznab_urls": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TorznabConfig"
+            },
+            "default": []
+          }
+        }
+      },
+      "AuthOptions": {
+        "type": "object",
+        "required": [
+          "allow_signup"
+        ],
+        "properties": {
+          "allow_signup": {
+            "type": "boolean"
+          }
+        }
+      },
+      "AuthResp": {
+        "type": "object",
+        "required": [
+          "token",
+          "username",
+          "role"
+        ],
+        "properties": {
+          "role": {
+            "type": "string"
+          },
+          "token": {
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          }
+        }
+      },
+      "ByteRange": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "`bytes=start-` or `bytes=start-end`",
+            "required": [
+              "Span"
+            ],
+            "properties": {
+              "Span": {
+                "type": "object",
+                "description": "`bytes=start-` or `bytes=start-end`",
+                "required": [
+                  "start"
+                ],
+                "properties": {
+                  "end": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ],
+                    "format": "int64",
+                    "minimum": 0
+                  },
+                  "start": {
+                    "type": "integer",
+                    "format": "int64",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "`bytes=-n`: the last n bytes",
+            "required": [
+              "Suffix"
+            ],
+            "properties": {
+              "Suffix": {
+                "type": "integer",
+                "format": "int64",
+                "description": "`bytes=-n`: the last n bytes",
+                "minimum": 0
+              }
+            }
+          }
+        ],
+        "description": "A parsed HTTP `Range` header for a single byte range."
+      },
+      "CacheSettings": {
+        "type": "object",
+        "properties": {
+          "read_ahead_mb": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Read-ahead buffer for streaming, in MB. 0 disables extra buffering.\nLarger values download more of a file ahead of playback so slow peers\nare less likely to stall the stream.",
+            "default": 32
+          },
+          "size_mb": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Limit for cached torrent data in MB. 0 means no limit.",
+            "default": 0
+          },
+          "use_disk": {
+            "type": "boolean",
+            "description": "true: torrent data is written to data-dir/cache. false: kept in memory.",
+            "default": true
+          }
+        }
+      },
+      "CastMember": {
+        "type": "object",
+        "required": [
+          "name",
+          "character",
+          "profile"
+        ],
+        "properties": {
+          "character": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "profile": {
+            "type": "string"
+          }
+        }
+      },
+      "CheckQuery": {
+        "type": "object",
+        "properties": {
+          "force": {
+            "type": "boolean",
+            "description": "Bypass the cached result and check the release API now."
+          }
+        }
+      },
+      "ContinueWatchingItem": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/MediaItem"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "resume_file_id": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "minimum": 0
+              },
+              "resume_hash": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "A library item with the exact file the viewer should resume, when one exists."
+      },
+      "CreateMediaReq": {
+        "type": "object",
+        "required": [
+          "tmdb_id",
+          "media_type",
+          "title"
+        ],
+        "properties": {
+          "backdrop": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "media_type": {
+            "type": "string"
+          },
+          "overview": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "poster": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "rating": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "title": {
+            "type": "string"
+          },
+          "tmdb_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "year": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "FileInfo": {
+        "type": "object",
+        "required": [
+          "id",
+          "path",
+          "length"
+        ],
+        "properties": {
+          "downloaded": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Bytes of this file present locally.",
+            "minimum": 0
+          },
+          "id": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "length": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "path": {
+            "type": "string"
+          }
+        }
+      },
+      "Health": {
+        "type": "object",
+        "required": [
+          "status",
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          }
+        }
+      },
+      "HttpsSettings": {
+        "type": "object",
+        "properties": {
+          "cert_path": {
+            "type": "string",
+            "description": "Empty paths generate a self-signed certificate under data-dir/tls.",
+            "default": ""
+          },
+          "enabled": {
+            "type": "boolean",
+            "default": false
+          },
+          "keep_media_http": {
+            "type": "boolean",
+            "description": "When redirecting, keep streaming and playlist paths on HTTP.",
+            "default": false
+          },
+          "key_path": {
+            "type": "string",
+            "default": ""
+          },
+          "port": {
+            "type": "integer",
+            "format": "int32",
+            "default": 8091,
+            "minimum": 0
+          },
+          "redirect_http": {
+            "type": "boolean",
+            "default": false
+          }
+        }
+      },
+      "LinkTorrentRequest": {
+        "type": "object",
+        "properties": {
+          "category": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "link": {
+            "type": "string",
+            "default": ""
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "additionalProperties": false
+      },
+      "ListQuery": {
+        "type": "object",
+        "properties": {
+          "limit": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "offset": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "search": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sort": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tag": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "LoginReq": {
+        "type": "object",
+        "required": [
+          "username",
+          "password"
+        ],
+        "properties": {
+          "password": {
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "MeResponse": {
+        "type": "object",
+        "required": [
+          "username",
+          "role"
+        ],
+        "properties": {
+          "role": {
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          }
+        }
+      },
+      "MediaDetails": {
+        "type": "object",
+        "required": [
+          "id",
+          "media_type",
+          "title",
+          "overview",
+          "poster",
+          "backdrop",
+          "year",
+          "rating",
+          "runtime",
+          "genres",
+          "cast",
+          "trailer_key"
+        ],
+        "properties": {
+          "backdrop": {
+            "type": "string"
+          },
+          "cast": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CastMember"
+            }
+          },
+          "genres": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "media_type": {
+            "type": "string"
+          },
+          "overview": {
+            "type": "string"
+          },
+          "poster": {
+            "type": "string"
+          },
+          "rating": {
+            "type": "number",
+            "format": "double"
+          },
+          "runtime": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "title": {
+            "type": "string"
+          },
+          "trailer_key": {
+            "type": "string"
+          },
+          "year": {
+            "type": "string"
+          }
+        }
+      },
+      "MediaItem": {
+        "type": "object",
+        "properties": {
+          "backdrop": {
+            "type": "string",
+            "default": ""
+          },
+          "id": {
+            "type": "string",
+            "default": ""
+          },
+          "linked_torrents": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TorrentInfo"
+            },
+            "default": []
+          },
+          "media_type": {
+            "type": "string",
+            "default": ""
+          },
+          "overview": {
+            "type": "string",
+            "default": ""
+          },
+          "poster": {
+            "type": "string",
+            "default": ""
+          },
+          "rating": {
+            "type": "number",
+            "format": "double",
+            "default": 0.0
+          },
+          "tags": {
+            "type": "string",
+            "default": ""
+          },
+          "title": {
+            "type": "string",
+            "default": ""
+          },
+          "tmdb_id": {
+            "type": "integer",
+            "format": "int64",
+            "default": 0
+          },
+          "user_id": {
+            "type": "string",
+            "default": ""
+          },
+          "year": {
+            "type": "string",
+            "default": ""
+          }
+        }
+      },
+      "MediaSearchResult": {
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "overview",
+          "poster",
+          "backdrop",
+          "year",
+          "rating",
+          "media_type"
+        ],
+        "properties": {
+          "backdrop": {
+            "type": "string"
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "media_type": {
+            "type": "string"
+          },
+          "overview": {
+            "type": "string"
+          },
+          "poster": {
+            "type": "string"
+          },
+          "rating": {
+            "type": "number",
+            "format": "double"
+          },
+          "title": {
+            "type": "string"
+          },
+          "year": {
+            "type": "string"
+          }
+        }
+      },
+      "PasswordReq": {
+        "type": "object",
+        "required": [
+          "current_password",
+          "new_password"
+        ],
+        "properties": {
+          "current_password": {
+            "type": "string"
+          },
+          "new_password": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ProxySettings": {
+        "type": "object",
+        "properties": {
+          "mode": {
+            "type": "string",
+            "description": "\"peers\": torrent peer connections only. \"all\": torrents and TMDB/Torznab requests.",
+            "default": "peers"
+          },
+          "url": {
+            "type": "string",
+            "default": ""
+          }
+        }
+      },
+      "Ready": {
+        "type": "object",
+        "required": [
+          "status",
+          "restoring",
+          "database"
+        ],
+        "properties": {
+          "database": {
+            "type": "string"
+          },
+          "restoring": {
+            "type": "boolean"
+          },
+          "status": {
+            "type": "string"
+          }
+        }
+      },
+      "SessionView": {
+        "type": "object",
+        "required": [
+          "prefix",
+          "created_at",
+          "expires_at",
+          "current"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "current": {
+            "type": "boolean"
+          },
+          "expires_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "prefix": {
+            "type": "string",
+            "description": "First [`SESSION_PREFIX_LEN`] characters only; the full token is never exposed."
+          }
+        }
+      },
+      "SignupReq": {
+        "type": "object",
+        "required": [
+          "username",
+          "password"
+        ],
+        "properties": {
+          "password": {
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "StreamRange": {
+        "type": "object",
+        "required": [
+          "start",
+          "end"
+        ],
+        "properties": {
+          "end": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "start": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "StreamTokenReq": {
+        "type": "object",
+        "required": [
+          "hash",
+          "file_id"
+        ],
+        "properties": {
+          "file_id": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "hash": {
+            "type": "string"
+          }
+        }
+      },
+      "StreamTokenResp": {
+        "type": "object",
+        "required": [
+          "url",
+          "expires_in_secs"
+        ],
+        "properties": {
+          "expires_in_secs": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "url": {
+            "type": "string",
+            "description": "Path plus `?token=`, relative to the server origin."
+          }
+        }
+      },
+      "SubtitleTrackDto": {
+        "type": "object",
+        "description": "A discovered subtitle file. Fetching its `url` returns converted WebVTT.",
+        "required": [
+          "index",
+          "name",
+          "title",
+          "lang",
+          "format",
+          "url"
+        ],
+        "properties": {
+          "format": {
+            "type": "string"
+          },
+          "index": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "lang": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        }
+      },
+      "TMDBConfig": {
+        "type": "object",
+        "properties": {
+          "api_key": {
+            "type": "string",
+            "default": ""
+          },
+          "api_url": {
+            "type": "string",
+            "default": ""
+          },
+          "cache_hours": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How long TMDB responses are kept in the database, in hours. 0 turns caching off.",
+            "default": 168,
+            "minimum": 0
+          },
+          "image_url": {
+            "type": "string",
+            "default": ""
+          }
+        }
+      },
+      "TmdbSearchQuery": {
+        "type": "object",
+        "properties": {
+          "media_type": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "query": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "TorrentInfo": {
+        "type": "object",
+        "required": [
+          "hash",
+          "title",
+          "category",
+          "poster",
+          "data",
+          "size",
+          "downloaded",
+          "finished",
+          "files"
+        ],
+        "properties": {
+          "category": {
+            "type": "string"
+          },
+          "data": {
+            "type": "string"
+          },
+          "download_speed_mbps": {
+            "type": "number",
+            "format": "double"
+          },
+          "downloaded": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FileInfo"
+            }
+          },
+          "finished": {
+            "type": "boolean"
+          },
+          "hash": {
+            "type": "string"
+          },
+          "owner": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "peers": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "poster": {
+            "type": "string"
+          },
+          "seeds": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "size": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "state": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "upload_speed_mbps": {
+            "type": "number",
+            "format": "double"
+          }
+        }
+      },
+      "TorrentStats": {
+        "type": "object",
+        "required": [
+          "hash",
+          "state",
+          "peers",
+          "seeds",
+          "download_speed_mbps",
+          "upload_speed_mbps",
+          "downloaded",
+          "total",
+          "progress",
+          "finished"
+        ],
+        "properties": {
+          "download_speed_mbps": {
+            "type": "number",
+            "format": "double"
+          },
+          "downloaded": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "finished": {
+            "type": "boolean"
+          },
+          "hash": {
+            "type": "string"
+          },
+          "peers": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "progress": {
+            "type": "number",
+            "format": "double"
+          },
+          "seeds": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "state": {
+            "type": "string"
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "upload_speed_mbps": {
+            "type": "number",
+            "format": "double"
+          }
+        }
+      },
+      "TorznabConfig": {
+        "type": "object",
+        "properties": {
+          "cat_type": {
+            "type": "string",
+            "default": ""
+          },
+          "categories": {
+            "type": "string",
+            "default": ""
+          },
+          "host": {
+            "type": "string",
+            "default": ""
+          },
+          "key": {
+            "type": "string",
+            "default": ""
+          },
+          "name": {
+            "type": "string",
+            "default": ""
+          }
+        }
+      },
+      "TorznabResult": {
+        "type": "object",
+        "required": [
+          "title",
+          "link",
+          "indexer"
+        ],
+        "properties": {
+          "indexer": {
+            "type": "string"
+          },
+          "link": {
+            "type": "string"
+          },
+          "peers": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "seeders": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "size": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
+      "UpdateMediaReq": {
+        "type": "object",
+        "properties": {
+          "overview": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tags": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "UpdateStatus": {
+        "type": "object",
+        "required": [
+          "current",
+          "latest",
+          "available",
+          "checked_at"
+        ],
+        "properties": {
+          "asset_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "available": {
+            "type": "boolean"
+          },
+          "checked_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix seconds when this result was fetched."
+          },
+          "current": {
+            "type": "string"
+          },
+          "latest": {
+            "type": "string"
+          }
+        }
+      },
+      "UpdateTorrentRequest": {
+        "type": "object",
+        "properties": {
+          "category": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "data": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "poster": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "UserReq": {
+        "type": "object",
+        "required": [
+          "username",
+          "password"
+        ],
+        "properties": {
+          "password": {
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "UserView": {
+        "type": "object",
+        "required": [
+          "username"
+        ],
+        "properties": {
+          "username": {
+            "type": "string"
+          }
+        }
+      },
+      "ViewedEntry": {
+        "type": "object",
+        "required": [
+          "hash",
+          "file_index",
+          "time_code"
+        ],
+        "properties": {
+          "file_index": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "hash": {
+            "type": "string"
+          },
+          "time_code": {
+            "type": "number",
+            "format": "double"
+          }
+        }
+      }
+    },
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer"
+      }
+    }
+  },
+  "tags": [
+    {
+      "name": "health",
+      "description": "Health and echo"
+    },
+    {
+      "name": "auth",
+      "description": "Authentication and users"
+    },
+    {
+      "name": "torrents",
+      "description": "Torrent management"
+    },
+    {
+      "name": "streaming",
+      "description": "Media streaming"
+    },
+    {
+      "name": "media",
+      "description": "Media library"
+    },
+    {
+      "name": "tmdb",
+      "description": "TMDB integration"
+    },
+    {
+      "name": "torznab",
+      "description": "Indexer search"
+    },
+    {
+      "name": "mcp",
+      "description": "MCP endpoint"
+    }
+  ]
+}

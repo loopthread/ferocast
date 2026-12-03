@@ -70,6 +70,75 @@ jobs:
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
 
+  openapi:
+    runs-on: ubuntu-latest
+    needs: web
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The breaking-change check compares against the base branch.
+          fetch-depth: 0
+
+      - name: Install system dependencies
+        run: sudo apt-get update && sudo apt-get install -y libssl-dev pkg-config
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Generate OpenAPI spec
+        run: cargo run --locked --quiet --bin dump-openapi > "$RUNNER_TEMP/openapi.generated.json"
+
+      - name: Verify committed OpenAPI spec is current
+        run: |
+          if ! diff -u openapi.json "$RUNNER_TEMP/openapi.generated.json"; then
+            echo "::error file=openapi.json::The committed OpenAPI spec is stale. Run 'cargo run --bin dump-openapi > openapi.json' and commit the result."
+            exit 1
+          fi
+
+      - name: Check for breaking API changes
+        if: github.event_name == 'pull_request'
+        env:
+          OASDIFF_VERSION: v1.41.0
+          ALLOW_BREAKING: ${{ contains(github.event.pull_request.labels.*.name, 'api-breaking') }}
+        run: |
+          set -euo pipefail
+
+          git fetch --no-tags --depth=1 origin "${{ github.base_ref }}"
+          base_commit=$(git rev-parse FETCH_HEAD)
+          if ! git cat-file -e "$base_commit:openapi.json" 2>/dev/null; then
+            echo "No openapi.json on the base branch; skipping the breaking-change check."
+            exit 0
+          fi
+          git show "$base_commit:openapi.json" > "$RUNNER_TEMP/openapi.base.json"
+
+          curl -fsSL "https://github.com/oasdiff/oasdiff/releases/download/${OASDIFF_VERSION}/oasdiff_${OASDIFF_VERSION#v}_linux_amd64.tar.gz" \
+            | sudo tar -xz -C /usr/local/bin oasdiff
+          oasdiff --version
+
+          set +e
+          oasdiff breaking --fail-on ERR "$RUNNER_TEMP/openapi.base.json" openapi.json > "$RUNNER_TEMP/breaking.txt" 2>&1
+          status=$?
+          set -e
+          cat "$RUNNER_TEMP/breaking.txt"
+
+          if [ "$status" -eq 0 ]; then
+            exit 0
+          fi
+          if [ "$status" -ne 1 ]; then
+            echo "::error::oasdiff could not compare the specs."
+            exit 1
+          fi
+          if [ "$ALLOW_BREAKING" = "true" ]; then
+            echo "::warning::Breaking API changes allowed by the 'api-breaking' label."
+            exit 0
+          fi
+          echo "::error::Breaking API changes detected. Add the 'api-breaking' label if this is intentional, or version the API."
+          exit 1
+
   # The release workflow ships macOS and Windows binaries but CI used to test
   # only Linux. Compile and run the suite on the other shipped platforms too.
   rust-cross-platform:

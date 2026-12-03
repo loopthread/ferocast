@@ -1,4 +1,4 @@
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, params, params_from_iter};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tokio::sync::Semaphore;
@@ -55,6 +55,26 @@ fn query_hashes(
         .map_err(|e| e.to_string())
 }
 
+/// Current database schema version. Bump this when a migration step is added.
+const SCHEMA_VERSION: i64 = 1;
+
+/// Reads a setting without creating, migrating, or locking the database for
+/// writes. The updater uses this so `--update-check` can honor proxy settings
+/// while the main server is running.
+pub fn read_saved_setting(path: &std::path::Path, key: &str) -> Option<String> {
+    let conn = Connection::open_with_flags(
+        path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .ok()?;
+    conn.query_row(
+        "SELECT value FROM settings WHERE key = ?1",
+        params![key],
+        |row| row.get(0),
+    )
+    .ok()
+}
+
 pub struct Storage {
     data_dir: PathBuf,
     conn: Arc<Mutex<Connection>>,
@@ -62,6 +82,212 @@ pub struct Storage {
     // blocking pool at a time. Other callers wait asynchronously instead of
     // occupying blocking threads while the connection is busy.
     operation_slots: Arc<Semaphore>,
+}
+
+/// Adds a column only when it is missing, so migrations are safe to rerun.
+fn add_column_if_missing(
+    conn: &Connection,
+    table: &str,
+    column: &str,
+    ddl: &str,
+) -> Result<(), String> {
+    let mut stmt = conn
+        .prepare(&format!("PRAGMA table_info({table})"))
+        .map_err(|e| format!("cannot inspect {table} schema: {e}"))?;
+    let columns = stmt
+        .query_map([], |row| row.get::<_, String>(1))
+        .map_err(|e| format!("cannot inspect {table} columns: {e}"))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("cannot read {table} columns: {e}"))?;
+    if columns.iter().any(|name| name == column) {
+        return Ok(());
+    }
+    conn.execute(ddl, [])
+        .map_err(|e| format!("migration failed for {table}.{column}: {e}"))?;
+    Ok(())
+}
+
+/// A pre-role database has no administrator after the role column is added.
+/// Promote the conventional `admin` account, or the oldest user, rather than
+/// letting startup try to insert a duplicate `admin` row.
+fn promote_legacy_admin(conn: &Connection) -> Result<(), String> {
+    let admins: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM users WHERE role = 'admin'",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|e| format!("cannot count administrators: {e}"))?;
+    if admins > 0 {
+        return Ok(());
+    }
+    let mut promoted = conn
+        .execute(
+            "UPDATE users SET role = 'admin' WHERE lower(trim(username)) = 'admin'",
+            [],
+        )
+        .map_err(|e| format!("cannot promote the legacy admin account: {e}"))?;
+    if promoted == 0 {
+        promoted = conn
+            .execute(
+                "UPDATE users SET role = 'admin' WHERE rowid = (SELECT rowid FROM users ORDER BY rowid LIMIT 1)",
+                [],
+            )
+            .map_err(|e| format!("cannot promote a legacy account: {e}"))?;
+    }
+    if promoted > 0 {
+        tracing::info!("promoted a legacy user to administrator");
+    }
+    Ok(())
+}
+
+/// Older schemas allowed duplicate library rows because the unique index was
+/// created only after the fact and its failure was ignored. Merge links onto
+/// the oldest row before creating the index so no library data is lost.
+fn dedupe_media(conn: &Connection) -> Result<(), String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT user_id, tmdb_id, media_type FROM media_items \
+             GROUP BY user_id, tmdb_id, media_type HAVING COUNT(*) > 1",
+        )
+        .map_err(|e| format!("cannot find duplicate media rows: {e}"))?;
+    let groups = stmt
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })
+        .map_err(|e| format!("cannot read duplicate media rows: {e}"))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("cannot collect duplicate media rows: {e}"))?;
+    drop(stmt);
+
+    for (user_id, tmdb_id, media_type) in groups {
+        let mut stmt = conn
+            .prepare(
+                "SELECT id FROM media_items \
+                 WHERE user_id = ?1 AND tmdb_id = ?2 AND media_type = ?3 ORDER BY rowid",
+            )
+            .map_err(|e| format!("cannot read duplicate media ids: {e}"))?;
+        let ids = stmt
+            .query_map(params![&user_id, tmdb_id, &media_type], |row| {
+                row.get::<_, String>(0)
+            })
+            .map_err(|e| format!("cannot read duplicate media ids: {e}"))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("cannot collect duplicate media ids: {e}"))?;
+        drop(stmt);
+        let Some((keep, duplicates)) = ids.split_first() else {
+            continue;
+        };
+        for duplicate in duplicates {
+            // Link rows use the media id in their own id, so insert fresh rows
+            // for the surviving media item before deleting the old ones.
+            conn.execute(
+                "INSERT OR IGNORE INTO torrent_links(id,user_id,media_id,torrent_hash,created_at) \
+                 SELECT user_id || '-' || ?1 || '-' || torrent_hash, user_id, ?1, torrent_hash, created_at \
+                 FROM torrent_links WHERE media_id = ?2",
+                params![keep, duplicate],
+            )
+            .map_err(|e| format!("cannot merge media links: {e}"))?;
+            conn.execute(
+                "DELETE FROM torrent_links WHERE media_id = ?1",
+                params![duplicate],
+            )
+            .map_err(|e| format!("cannot remove duplicate media links: {e}"))?;
+            conn.execute("DELETE FROM media_items WHERE id = ?1", params![duplicate])
+                .map_err(|e| format!("cannot remove duplicate media row: {e}"))?;
+        }
+    }
+
+    conn.execute(
+        "UPDATE torrents SET refcount = \
+         (SELECT COUNT(*) FROM torrent_links WHERE torrent_links.torrent_hash = torrents.hash)",
+        [],
+    )
+    .map_err(|e| format!("cannot recompute torrent link counts: {e}"))?;
+    Ok(())
+}
+
+fn migrate_schema(conn: &mut Connection) -> Result<(), String> {
+    let version: i64 = conn
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .map_err(|e| format!("cannot read database schema version: {e}"))?;
+    if version > SCHEMA_VERSION {
+        return Err(format!(
+            "database schema version {version} is newer than this build supports ({SCHEMA_VERSION}); \
+             upgrade ferocast instead of downgrading it"
+        ));
+    }
+
+    add_column_if_missing(
+        conn,
+        "torrents",
+        "refcount",
+        "ALTER TABLE torrents ADD COLUMN refcount INTEGER NOT NULL DEFAULT 0",
+    )?;
+    add_column_if_missing(
+        conn,
+        "torrents",
+        "cache_dir",
+        "ALTER TABLE torrents ADD COLUMN cache_dir TEXT NOT NULL DEFAULT ''",
+    )?;
+    add_column_if_missing(
+        conn,
+        "torrents",
+        "pinned",
+        "ALTER TABLE torrents ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0",
+    )?;
+    add_column_if_missing(
+        conn,
+        "torrents",
+        "owner",
+        "ALTER TABLE torrents ADD COLUMN owner TEXT",
+    )?;
+    add_column_if_missing(
+        conn,
+        "torrents",
+        "allow_trackers",
+        "ALTER TABLE torrents ADD COLUMN allow_trackers INTEGER NOT NULL DEFAULT 0",
+    )?;
+    add_column_if_missing(
+        conn,
+        "media_items",
+        "tags",
+        "ALTER TABLE media_items ADD COLUMN tags TEXT NOT NULL DEFAULT ''",
+    )?;
+    add_column_if_missing(
+        conn,
+        "users",
+        "role",
+        "ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'user'",
+    )?;
+
+    promote_legacy_admin(conn)?;
+
+    // Existing untrusted torrents must fail closed. Preserve tracker access
+    // only for torrents already owned by an administrator.
+    conn.execute(
+        "UPDATE torrents SET allow_trackers = 1 \
+         WHERE owner IN (SELECT username FROM users WHERE role = 'admin')",
+        [],
+    )
+    .map_err(|e| format!("cannot update torrent tracker policy: {e}"))?;
+
+    if version < SCHEMA_VERSION {
+        dedupe_media(conn)?;
+    }
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_media_unique \
+         ON media_items(user_id, tmdb_id, media_type)",
+        [],
+    )
+    .map_err(|e| format!("cannot create the media uniqueness index: {e}"))?;
+    conn.pragma_update(None, "user_version", SCHEMA_VERSION)
+        .map_err(|e| format!("cannot record database schema version: {e}"))?;
+    Ok(())
 }
 
 impl Storage {
@@ -72,12 +298,25 @@ impl Storage {
         let conn = Connection::open(path).map_err(|e| e.to_string())?;
         // Performance and concurrency tweaks: WAL lets readers proceed while a
         // write is in flight, NORMAL sync is safe enough for this workload, and
-        // a busy timeout avoids spurious "database is locked" errors.
-        let _ = conn.pragma_update(None, "journal_mode", "WAL");
-        let _ = conn.pragma_update(None, "synchronous", "NORMAL");
-        let _ = conn.pragma_update(None, "busy_timeout", 5000i64);
-        let _ = conn.pragma_update(None, "temp_store", "MEMORY");
-        let _ = conn.pragma_update(None, "cache_size", -8000i64);
+        // a busy timeout avoids spurious "database is locked" errors. These are
+        // best-effort: a filesystem that cannot enable WAL (for example some
+        // network mounts) should not prevent the server from starting. Schema
+        // migrations remain fatal below.
+        for (pragma, value) in [
+            ("journal_mode", "WAL"),
+            ("synchronous", "NORMAL"),
+            ("temp_store", "MEMORY"),
+        ] {
+            if let Err(e) = conn.pragma_update(None, pragma, value) {
+                tracing::warn!("could not set SQLite {pragma}: {e}");
+            }
+        }
+        if let Err(e) = conn.pragma_update(None, "busy_timeout", 5000i64) {
+            tracing::warn!("could not set SQLite busy timeout: {e}");
+        }
+        if let Err(e) = conn.pragma_update(None, "cache_size", -8000i64) {
+            tracing::warn!("could not configure SQLite cache size: {e}");
+        }
         let data_dir = path
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
@@ -89,41 +328,7 @@ impl Storage {
             operation_slots: Arc::new(Semaphore::new(1)),
         };
         s.init_schema().await?;
-        s.run(|conn| {
-            let _ = conn.execute(
-                "ALTER TABLE torrents ADD COLUMN refcount INTEGER NOT NULL DEFAULT 0",
-                [],
-            );
-            let _ = conn.execute(
-                "ALTER TABLE torrents ADD COLUMN cache_dir TEXT NOT NULL DEFAULT ''",
-                [],
-            );
-            let _ = conn.execute(
-                "ALTER TABLE torrents ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0",
-                [],
-            );
-            let _ = conn.execute("ALTER TABLE torrents ADD COLUMN owner TEXT", []);
-            let _ = conn.execute(
-                "ALTER TABLE torrents ADD COLUMN allow_trackers INTEGER NOT NULL DEFAULT 0",
-                [],
-            );
-            let _ = conn.execute(
-                "ALTER TABLE media_items ADD COLUMN tags TEXT NOT NULL DEFAULT ''",
-                [],
-            );
-            let _ = conn.execute(
-                "ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'user'",
-                [],
-            );
-            // Existing untrusted torrents must fail closed. Preserve tracker access
-            // only for torrents already owned by an administrator.
-            let _ = conn.execute(
-                "UPDATE torrents SET allow_trackers = 1 WHERE owner IN (SELECT username FROM users WHERE role = 'admin')",
-                [],
-            );
-            let _ = conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_media_unique ON media_items(user_id, tmdb_id, media_type)", []);
-        })
-        .await;
+        s.migrate().await?;
         Ok(s)
     }
 
@@ -162,12 +367,65 @@ impl Storage {
             conn.execute_batch(
                 r#"
             CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-            CREATE TABLE IF NOT EXISTS torrents (hash TEXT PRIMARY KEY, link TEXT NOT NULL, title TEXT NOT NULL DEFAULT '', category TEXT NOT NULL DEFAULT '', poster TEXT NOT NULL DEFAULT '', data TEXT NOT NULL DEFAULT '', saved_at INTEGER NOT NULL DEFAULT 0, refcount INTEGER NOT NULL DEFAULT 0, cache_dir TEXT NOT NULL DEFAULT '', pinned INTEGER NOT NULL DEFAULT 0, owner TEXT, allow_trackers INTEGER NOT NULL DEFAULT 0);            CREATE TABLE IF NOT EXISTS viewed (hash TEXT NOT NULL, file_index INTEGER NOT NULL, time_code REAL NOT NULL, PRIMARY KEY(hash, file_index));
-            CREATE TABLE IF NOT EXISTS users (username TEXT PRIMARY KEY, password TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'user');
-            CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, username TEXT NOT NULL, created_at INTEGER NOT NULL DEFAULT 0, expires_at INTEGER NOT NULL DEFAULT 0);
-            CREATE TABLE IF NOT EXISTS media_items (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, tmdb_id INTEGER NOT NULL, media_type TEXT NOT NULL, title TEXT NOT NULL, overview TEXT NOT NULL DEFAULT '', poster TEXT NOT NULL DEFAULT '', backdrop TEXT NOT NULL DEFAULT '', year TEXT NOT NULL DEFAULT '', rating REAL NOT NULL DEFAULT 0, tags TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL DEFAULT 0, UNIQUE(user_id, tmdb_id, media_type));
-            CREATE TABLE IF NOT EXISTS tmdb_cache (key TEXT PRIMARY KEY, body TEXT NOT NULL, fetched_at INTEGER NOT NULL);
-            CREATE TABLE IF NOT EXISTS torrent_links (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, media_id TEXT NOT NULL, torrent_hash TEXT NOT NULL, created_at INTEGER NOT NULL DEFAULT 0, UNIQUE(user_id, media_id, torrent_hash));
+            CREATE TABLE IF NOT EXISTS torrents (
+                hash TEXT PRIMARY KEY,
+                link TEXT NOT NULL,
+                title TEXT NOT NULL DEFAULT '',
+                category TEXT NOT NULL DEFAULT '',
+                poster TEXT NOT NULL DEFAULT '',
+                data TEXT NOT NULL DEFAULT '',
+                saved_at INTEGER NOT NULL DEFAULT 0,
+                refcount INTEGER NOT NULL DEFAULT 0,
+                cache_dir TEXT NOT NULL DEFAULT '',
+                pinned INTEGER NOT NULL DEFAULT 0,
+                owner TEXT,
+                allow_trackers INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS viewed (
+                hash TEXT NOT NULL,
+                file_index INTEGER NOT NULL,
+                time_code REAL NOT NULL,
+                PRIMARY KEY(hash, file_index)
+            );
+            CREATE TABLE IF NOT EXISTS users (
+                username TEXT PRIMARY KEY,
+                password TEXT NOT NULL,
+                role TEXT NOT NULL DEFAULT 'user'
+            );
+            CREATE TABLE IF NOT EXISTS sessions (
+                token TEXT PRIMARY KEY,
+                username TEXT NOT NULL,
+                created_at INTEGER NOT NULL DEFAULT 0,
+                expires_at INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS media_items (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                tmdb_id INTEGER NOT NULL,
+                media_type TEXT NOT NULL,
+                title TEXT NOT NULL,
+                overview TEXT NOT NULL DEFAULT '',
+                poster TEXT NOT NULL DEFAULT '',
+                backdrop TEXT NOT NULL DEFAULT '',
+                year TEXT NOT NULL DEFAULT '',
+                rating REAL NOT NULL DEFAULT 0,
+                tags TEXT NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL DEFAULT 0,
+                UNIQUE(user_id, tmdb_id, media_type)
+            );
+            CREATE TABLE IF NOT EXISTS tmdb_cache (
+                key TEXT PRIMARY KEY,
+                body TEXT NOT NULL,
+                fetched_at INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS torrent_links (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                media_id TEXT NOT NULL,
+                torrent_hash TEXT NOT NULL,
+                created_at INTEGER NOT NULL DEFAULT 0,
+                UNIQUE(user_id, media_id, torrent_hash)
+            );
             CREATE INDEX IF NOT EXISTS idx_torrent_links_user ON torrent_links(user_id);
             CREATE INDEX IF NOT EXISTS idx_torrent_links_hash ON torrent_links(torrent_hash);
             CREATE INDEX IF NOT EXISTS idx_torrent_links_media ON torrent_links(media_id);
@@ -178,15 +436,32 @@ impl Storage {
             CREATE INDEX IF NOT EXISTS idx_tmdb_cache_fetched ON tmdb_cache(fetched_at);
             "#,
             )
-            .map_err(|e| e.to_string())
+            .map_err(|e| format!("cannot create SQLite schema: {e}"))
         })
         .await
+    }
+
+    /// Applies schema upgrades in order. Unlike the old best-effort block, an
+    /// unexpected SQL error aborts startup instead of leaving a half-migrated
+    /// database running.
+    async fn migrate(&self) -> Result<(), String> {
+        self.run(migrate_schema).await
     }
 
     /// Directory holding the database; used for temporary files that should
     /// stay under the configured data root.
     pub fn data_dir(&self) -> &Path {
         &self.data_dir
+    }
+
+    /// Cheap database liveness check used by `/ready`.
+    pub async fn ping(&self) -> Result<(), String> {
+        self.run(|conn| {
+            conn.query_row("SELECT 1", [], |row| row.get::<_, i64>(0))
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        })
+        .await
     }
 
     pub async fn get_setting(&self, key: &str) -> Option<String> {
@@ -308,6 +583,74 @@ impl Storage {
                 .ok();
             match rows {
                 Some(r) => r.filter_map(|x| x.ok()).collect(),
+                None => vec![],
+            }
+        })
+        .await
+    }
+
+    /// Viewed entries for several torrents in one query.
+    pub async fn list_viewed_many(&self, hashes: &[String]) -> Vec<(String, usize, f64)> {
+        let hashes = hashes.to_vec();
+        self.run(move |conn| {
+            // Stay below SQLite's bound-variable limit for large libraries.
+            const MAX_VARS: usize = 500;
+            let mut out = Vec::new();
+            for chunk in hashes.chunks(MAX_VARS) {
+                let placeholders = std::iter::repeat_n("?", chunk.len())
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let sql = format!(
+                    "SELECT hash, file_index, time_code FROM viewed WHERE hash IN ({placeholders})"
+                );
+                let values: Vec<rusqlite::types::Value> =
+                    chunk.iter().cloned().map(Into::into).collect();
+                let mut stmt = match conn.prepare(&sql) {
+                    Ok(stmt) => stmt,
+                    Err(_) => return out,
+                };
+                let rows = stmt
+                    .query_map(params_from_iter(values.iter()), |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, i64>(1)? as usize,
+                            row.get(2)?,
+                        ))
+                    })
+                    .ok();
+                if let Some(rows) = rows {
+                    out.extend(rows.filter_map(|row| row.ok()));
+                }
+            }
+            out
+        })
+        .await
+    }
+
+    /// Every viewed entry for torrents linked into a user's library, in one
+    /// query. Continue-watching used to issue one lookup per torrent.
+    pub async fn list_viewed_for_user(&self, user_id: &str) -> Vec<(String, usize, f64)> {
+        let user_id = user_id.to_owned();
+        self.run(move |conn| {
+            let mut stmt = match conn.prepare(
+                "SELECT DISTINCT viewed.hash, viewed.file_index, viewed.time_code \
+                 FROM viewed JOIN torrent_links ON torrent_links.torrent_hash = viewed.hash \
+                 WHERE torrent_links.user_id = ?1",
+            ) {
+                Ok(stmt) => stmt,
+                Err(_) => return vec![],
+            };
+            let rows = stmt
+                .query_map(params![user_id], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, i64>(1)? as usize,
+                        row.get(2)?,
+                    ))
+                })
+                .ok();
+            match rows {
+                Some(rows) => rows.filter_map(|row| row.ok()).collect(),
                 None => vec![],
             }
         })
@@ -508,6 +851,72 @@ impl Storage {
                 .ok();
             match rows {
                 Some(r) => r.filter_map(|x| x.ok()).collect(),
+                None => vec![],
+            }
+        })
+        .await
+    }
+
+    /// Returns one page of a user's library, filtering and sorting in SQLite
+    /// instead of loading every row and filtering in memory. Tag filtering is
+    /// left to the caller because tags are stored as a comma-separated string.
+    pub async fn list_media_page(
+        &self,
+        user_id: &str,
+        search: Option<&str>,
+        sort: Option<&str>,
+        limit: Option<usize>,
+        offset: usize,
+    ) -> Vec<SavedMedia> {
+        const MAX_PAGE_SIZE: usize = 10_000;
+        let user_id = user_id.to_owned();
+        let search = search.map(str::to_lowercase);
+        let sort = sort.map(str::to_owned);
+        self.run(move |conn| {
+            let mut sql = String::from(
+                "SELECT id,user_id,tmdb_id,media_type,title,overview,poster,backdrop,year,rating,tags \
+                 FROM media_items WHERE user_id = ?",
+            );
+            let mut values: Vec<rusqlite::types::Value> = vec![user_id.into()];
+            if let Some(search) = search {
+                sql.push_str(" AND instr(lower(title), ?) > 0");
+                values.push(search.into());
+            }
+            match sort.as_deref() {
+                Some("title") => sql.push_str(" ORDER BY title"),
+                Some("rating") => sql.push_str(" ORDER BY rating DESC"),
+                _ => {}
+            }
+            sql.push_str(" LIMIT ? OFFSET ?");
+            let limit = limit
+                .map(|value| i64::try_from(value.min(MAX_PAGE_SIZE)).unwrap_or(i64::MAX))
+                .unwrap_or(-1);
+            values.push(limit.into());
+            values.push(i64::try_from(offset).unwrap_or(i64::MAX).into());
+
+            let mut stmt = match conn.prepare(&sql) {
+                Ok(stmt) => stmt,
+                Err(_) => return vec![],
+            };
+            let rows = stmt
+                .query_map(params_from_iter(values.iter()), |r| {
+                    Ok(SavedMedia {
+                        id: r.get(0)?,
+                        user_id: r.get(1)?,
+                        tmdb_id: r.get(2)?,
+                        media_type: r.get(3)?,
+                        title: r.get(4)?,
+                        overview: r.get(5)?,
+                        poster: r.get(6)?,
+                        backdrop: r.get(7)?,
+                        year: r.get(8)?,
+                        rating: r.get(9)?,
+                        tags: r.get(10)?,
+                    })
+                })
+                .ok();
+            match rows {
+                Some(rows) => rows.filter_map(|row| row.ok()).collect(),
                 None => vec![],
             }
         })
@@ -837,6 +1246,25 @@ impl Storage {
             )
             .map_err(|e| e.to_string())?;
             Ok(())
+        })
+        .await
+    }
+
+    /// Resolves a session token and the user's current role in one query. This
+    /// runs on every authenticated request, including every stream range, so
+    /// avoiding a second serialized SQLite round trip matters.
+    pub async fn session_identity(&self, token: &str) -> Option<(String, String)> {
+        let token = token.to_owned();
+        self.run(move |conn| {
+            conn.query_row(
+                "SELECT sessions.username, users.role FROM sessions \
+                 JOIN users ON users.username = sessions.username \
+                 WHERE sessions.token = ?1 \
+                   AND (sessions.expires_at = 0 OR sessions.expires_at >= ?2)",
+                params![token, chrono_now()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .ok()
         })
         .await
     }
@@ -1241,6 +1669,186 @@ mod tests {
         assert_eq!(s.get_refcount("shared").await.unwrap(), 1);
         assert_eq!(s.list_links("dave-m").await, vec!["shared".to_string()]);
         let _ = std::fs::remove_file(&db);
+    }
+
+    fn legacy_database(path: &std::path::Path) {
+        let conn = Connection::open(path).unwrap();
+        conn.execute_batch(
+            r#"
+            CREATE TABLE users (username TEXT PRIMARY KEY, password TEXT NOT NULL);
+            CREATE TABLE torrents (
+                hash TEXT PRIMARY KEY, link TEXT NOT NULL, title TEXT NOT NULL DEFAULT '',
+                category TEXT NOT NULL DEFAULT '', poster TEXT NOT NULL DEFAULT '',
+                data TEXT NOT NULL DEFAULT '', saved_at INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE viewed (
+                hash TEXT NOT NULL, file_index INTEGER NOT NULL, time_code REAL NOT NULL,
+                PRIMARY KEY(hash, file_index)
+            );
+            CREATE TABLE sessions (
+                token TEXT PRIMARY KEY, username TEXT NOT NULL,
+                created_at INTEGER NOT NULL DEFAULT 0, expires_at INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE media_items (
+                id TEXT PRIMARY KEY, user_id TEXT NOT NULL, tmdb_id INTEGER NOT NULL,
+                media_type TEXT NOT NULL, title TEXT NOT NULL, overview TEXT NOT NULL DEFAULT '',
+                poster TEXT NOT NULL DEFAULT '', backdrop TEXT NOT NULL DEFAULT '',
+                year TEXT NOT NULL DEFAULT '', rating REAL NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE tmdb_cache (
+                key TEXT PRIMARY KEY, body TEXT NOT NULL, fetched_at INTEGER NOT NULL
+            );
+            CREATE TABLE torrent_links (
+                id TEXT PRIMARY KEY, user_id TEXT NOT NULL, media_id TEXT NOT NULL,
+                torrent_hash TEXT NOT NULL, created_at INTEGER NOT NULL DEFAULT 0,
+                UNIQUE(user_id, media_id, torrent_hash)
+            );
+            INSERT INTO users(username, password) VALUES ('admin', 'hash');
+            "#,
+        )
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn session_identity_returns_the_current_role() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Storage::new(&dir.path().join("ferocast.db")).await.unwrap();
+        s.create_user("alice", "hash", "admin").await.unwrap();
+        s.create_session("token", "alice", 0).await.unwrap();
+        assert_eq!(
+            s.session_identity("token").await,
+            Some(("alice".to_string(), "admin".to_string()))
+        );
+        assert!(s.session_identity("missing").await.is_none());
+    }
+
+    #[tokio::test]
+    async fn ping_reports_a_working_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Storage::new(&dir.path().join("ferocast.db")).await.unwrap();
+        assert!(s.ping().await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn legacy_admin_is_promoted_and_migrations_are_idempotent() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("legacy.db");
+        legacy_database(&db);
+
+        let s = Storage::new(&db).await.unwrap();
+        assert!(s.has_admin().await);
+        let (_, _, role) = s.get_user("admin").await.unwrap();
+        assert_eq!(role, "admin");
+        drop(s);
+
+        // Reopening must not fail or duplicate migration effects.
+        let s = Storage::new(&db).await.unwrap();
+        assert!(s.has_admin().await);
+    }
+
+    #[tokio::test]
+    async fn duplicate_media_rows_are_merged_before_the_unique_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("legacy.db");
+        legacy_database(&db);
+        {
+            let conn = Connection::open(&db).unwrap();
+            conn.execute_batch(
+                r#"
+                INSERT INTO media_items(id,user_id,tmdb_id,media_type,title)
+                    VALUES ('keep','admin',42,'movie','Keep');
+                INSERT INTO media_items(id,user_id,tmdb_id,media_type,title)
+                    VALUES ('duplicate','admin',42,'movie','Duplicate');
+                INSERT INTO torrents(hash,link) VALUES ('one','magnet:?xt=urn:btih:one');
+                INSERT INTO torrents(hash,link) VALUES ('two','magnet:?xt=urn:btih:two');
+                INSERT INTO torrent_links(id,user_id,media_id,torrent_hash)
+                    VALUES ('admin-keep-one','admin','keep','one');
+                INSERT INTO torrent_links(id,user_id,media_id,torrent_hash)
+                    VALUES ('admin-duplicate-two','admin','duplicate','two');
+                "#,
+            )
+            .unwrap();
+        }
+
+        let s = Storage::new(&db).await.unwrap();
+        assert_eq!(s.list_media("admin").await.len(), 1);
+        let mut links = s.list_links("keep").await;
+        links.sort();
+        assert_eq!(links, vec!["one".to_string(), "two".to_string()]);
+        assert_eq!(s.get_refcount("one").await.unwrap(), 1);
+        assert_eq!(s.get_refcount("two").await.unwrap(), 1);
+        assert!(s.list_links("duplicate").await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn newer_database_schema_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("future.db");
+        {
+            let conn = Connection::open(&db).unwrap();
+            conn.pragma_update(None, "user_version", SCHEMA_VERSION + 1)
+                .unwrap();
+        }
+        assert!(Storage::new(&db).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn media_pages_filter_sort_and_limit_in_sql() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Storage::new(&dir.path().join("ferocast.db")).await.unwrap();
+        for (id, title, rating) in [
+            ("a", "Alpha", 5.0),
+            ("b", "Beta", 1.0),
+            ("c", "Alpine", 3.0),
+        ] {
+            let mut item = media(id, "user");
+            item.tmdb_id = id.len() as i64 + rating as i64;
+            item.title = title.into();
+            item.rating = rating;
+            s.create_media(&item).await.unwrap();
+        }
+
+        let page = s
+            .list_media_page("user", Some("alp"), Some("rating"), Some(1), 0)
+            .await;
+        assert_eq!(page.len(), 1);
+        assert_eq!(page[0].id, "a");
+
+        let page = s
+            .list_media_page("user", Some("alp"), Some("rating"), Some(1), 1)
+            .await;
+        assert_eq!(page.len(), 1);
+        assert_eq!(page[0].id, "c");
+
+        let page = s
+            .list_media_page("user", None, Some("title"), None, 0)
+            .await;
+        assert_eq!(
+            page.iter().map(|item| item.id.as_str()).collect::<Vec<_>>(),
+            vec!["a", "c", "b"]
+        );
+    }
+
+    #[tokio::test]
+    async fn viewed_entries_are_batched_for_a_user() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Storage::new(&dir.path().join("ferocast.db")).await.unwrap();
+        s.create_user("user", "hash", "user").await.unwrap();
+        s.save_torrent("torrent", &saved("torrent", "user"))
+            .await
+            .unwrap();
+        let mut item = media("media", "user");
+        item.tmdb_id = 1;
+        s.create_media(&item).await.unwrap();
+        s.link_torrent("user", "media", "torrent").await.unwrap();
+        s.mark_viewed("torrent", 2, 120.5).await.unwrap();
+
+        assert_eq!(
+            s.list_viewed_for_user("user").await,
+            vec![("torrent".to_string(), 2, 120.5)]
+        );
+        assert!(s.list_viewed_for_user("other").await.is_empty());
     }
 
     #[tokio::test]

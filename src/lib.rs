@@ -4,6 +4,7 @@ pub mod config;
 pub mod error;
 pub mod handlers;
 pub mod http;
+pub mod lock;
 pub mod mcp;
 pub mod models;
 pub mod openapi;

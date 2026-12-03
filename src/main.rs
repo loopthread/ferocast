@@ -5,7 +5,7 @@ use std::time::Duration;
 use axum::extract::State;
 use axum::response::Redirect;
 use clap::Parser;
-use ferocast::auth::hash_password;
+use ferocast::auth::hash_password_blocking;
 use ferocast::config::Args;
 use ferocast::models::AppSettings;
 use ferocast::router;
@@ -74,11 +74,18 @@ async fn main() {
             data_dir.display()
         ))
     });
+    // Keep the guard alive for the entire process lifetime. It prevents a
+    // second container or daemon from running migrations against this database.
+    let _data_dir_lock = ferocast::lock::acquire(&data_dir).unwrap_or_else(|e| fail(e));
 
     match ferocast::backup::apply_pending(&data_dir) {
         Ok(true) => tracing::info!("applied staged database restore"),
         Ok(false) => {}
         Err(e) => fail(e),
+    }
+    let stale = ferocast::backup::cleanup_stale_temp_files(&data_dir);
+    if stale > 0 {
+        tracing::info!("removed {stale} stale backup/upload temporary file(s)");
     }
 
     let storage = Arc::new(
@@ -93,18 +100,33 @@ async fn main() {
         Err(e) => tracing::warn!("could not clean up legacy library items: {e}"),
     }
 
-    let settings: AppSettings = match storage.get_setting("settings").await {
+    let mut settings: AppSettings = match storage.get_setting("settings").await {
         Some(raw) => serde_json::from_str(&raw).unwrap_or_else(|e| {
             tracing::warn!("ignoring unreadable saved settings: {e}");
             AppSettings::default()
         }),
         None => AppSettings::default(),
     };
+    if let Err(e) = settings.validate() {
+        tracing::warn!("saved settings are invalid: {e}");
+        settings.repair_for_startup();
+        if let Err(e) = settings.validate() {
+            // Invalid TMDB/Torznab URLs are not startup-critical; report them
+            // and keep serving so the admin can correct them in the UI.
+            tracing::warn!("saved settings still need attention: {e}");
+        }
+    }
+    if settings.https.enabled && settings.https.port == args.port {
+        tracing::warn!("saved HTTPS port matches the HTTP port; disabling HTTPS for this run");
+        settings.https = Default::default();
+    }
     let settings = Arc::new(RwLock::new(settings));
 
     if !storage.has_admin().await {
         let password = uuid::Uuid::new_v4().to_string();
-        let hash = hash_password(&password).unwrap_or_else(|e| fail(e));
+        let hash = hash_password_blocking(&password)
+            .await
+            .unwrap_or_else(|e| fail(e));
         storage
             .create_user("admin", &hash, "admin")
             .await
@@ -143,7 +165,8 @@ async fn main() {
 
     let state = AppState::new(torrents, storage.clone(), settings.clone())
         .with_trusted_proxies(args.trusted_proxy.clone())
-        .with_update_url(args.update_url.clone());
+        .with_update_url(args.update_url.clone())
+        .with_http_port(args.port);
     tokio::spawn({
         let state = state.clone();
         async move {
@@ -154,6 +177,18 @@ async fn main() {
                 if let Err(e) = state.storage.tmdb_cache_prune(max_age).await {
                     tracing::warn!("could not prune TMDB cache: {e}");
                 }
+            }
+        }
+    });
+    // Expired sessions are harmless but should not accumulate forever.
+    tokio::spawn({
+        let storage = storage.clone();
+        async move {
+            let period = Duration::from_secs(6 * 3600);
+            let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+            loop {
+                tick.tick().await;
+                storage.cleanup_sessions().await;
             }
         }
     });
@@ -181,27 +216,41 @@ async fn main() {
     let https = settings.read().await.https.clone();
     let mut https_port = None;
     if https.enabled {
-        let cert = Some(https.cert_path.trim()).filter(|s| !s.is_empty());
-        let key = Some(https.key_path.trim()).filter(|s| !s.is_empty());
-        let (cert_path, key_path) =
-            tls::ensure_cert(cert, key, &data_dir).unwrap_or_else(|e| fail(format!("HTTPS: {e}")));
-        let cfg =
-            tls::load_config(&cert_path, &key_path).unwrap_or_else(|e| fail(format!("HTTPS: {e}")));
-        let rustls_cfg = axum_server::tls_rustls::RustlsConfig::from_config(cfg);
-        let addr = SocketAddr::new(host, https.port);
-        tracing::info!("ferocast HTTPS listening on {}", addr);
-        let app_https = app
-            .clone()
-            .layer(axum::Extension(ferocast::auth::TlsRequest));
-        tokio::spawn(async move {
-            if let Err(e) = axum_server::bind_rustls(addr, rustls_cfg)
-                .serve(app_https.into_make_service_with_connect_info::<std::net::SocketAddr>())
-                .await
-            {
-                fail(format!("HTTPS server stopped: {e}"));
+        let setup = (|| -> Result<(), String> {
+            let cert = Some(https.cert_path.trim()).filter(|s| !s.is_empty());
+            let key = Some(https.key_path.trim()).filter(|s| !s.is_empty());
+            let (cert_path, key_path) = tls::ensure_cert(cert, key, &data_dir)?;
+            let cfg = tls::load_config(&cert_path, &key_path)?;
+            let rustls_cfg = axum_server::tls_rustls::RustlsConfig::from_config(cfg);
+            let addr = SocketAddr::new(host, https.port);
+            // Bind before spawning so a port conflict is reported before any
+            // background task owns the listener.
+            let std_listener = std::net::TcpListener::bind(addr)
+                .map_err(|e| format!("cannot bind HTTPS listener {addr}: {e}"))?;
+            let https_server = axum_server::from_tcp_rustls(std_listener, rustls_cfg)
+                .map_err(|e| format!("cannot start HTTPS listener {addr}: {e}"))?;
+            tracing::info!("ferocast HTTPS listening on {}", addr);
+            let app_https = app
+                .clone()
+                .layer(axum::Extension(ferocast::auth::TlsRequest));
+            tokio::spawn(async move {
+                if let Err(e) = https_server
+                    .serve(app_https.into_make_service_with_connect_info::<std::net::SocketAddr>())
+                    .await
+                {
+                    tracing::error!("HTTPS server stopped: {e}");
+                }
+            });
+            Ok(())
+        })();
+        match setup {
+            Ok(()) => https_port = Some(https.port),
+            Err(e) => {
+                // Keep the server reachable over HTTP so the admin can fix the
+                // certificate or port instead of being locked out of the UI.
+                tracing::error!("HTTPS is enabled but could not start; continuing on HTTP: {e}");
             }
-        });
-        https_port = Some(https.port);
+        }
     }
 
     let mut http_app = app;

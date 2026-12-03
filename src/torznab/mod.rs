@@ -53,7 +53,8 @@ pub async fn search_one(
         cfg.name.clone()
     };
     let url = build_url(&cfg, &query);
-    let client = crate::http::client(&proxy);
+    let client = crate::http::client(&proxy)
+        .map_err(|e| format!("{name}: cannot configure HTTP client: {e}"))?;
     let resp = client
         .get(&url)
         .send()
@@ -62,10 +63,13 @@ pub async fn search_one(
     if !resp.status().is_success() {
         return Err(format!("{name}: HTTP {}", resp.status()));
     }
-    let text = resp
-        .text()
-        .await
-        .map_err(|e| format!("{name}: {}", e.without_url()))?;
+    let text = crate::http::response_text_limited(
+        resp,
+        crate::http::MAX_UPSTREAM_RESPONSE_BYTES,
+        "Torznab response",
+    )
+    .await
+    .map_err(|e| format!("{name}: {e}"))?;
     Ok(parse_rss(&text, &cfg.name))
 }
 
@@ -115,7 +119,8 @@ pub async fn test(cfg: TorznabConfig, proxy: &ProxySettings) -> Result<String, S
         },
         percent_encode(&cfg.key)
     );
-    let client = crate::http::client(proxy);
+    let client =
+        crate::http::client(proxy).map_err(|e| format!("cannot configure HTTP client: {e}"))?;
     let resp = client
         .get(&url)
         .send()

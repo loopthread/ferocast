@@ -11,6 +11,8 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 pub const PENDING_RESTORE_FILE: &str = "ferocast.restore.db";
+/// A database copy made by `ferocast --update` before replacing the binary.
+pub const PRE_UPDATE_BACKUP_FILE: &str = "ferocast.db.pre-update";
 pub const MAX_BACKUP_BYTES: u64 = 256 * 1024 * 1024;
 const SQLITE_HEADER: &[u8; 16] = b"SQLite format 3\0";
 const REQUIRED_TABLES: &[&str] = &[
@@ -107,6 +109,43 @@ fn swap(data_dir: &Path, pending: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Removes temporary upload/backup files left by an interrupted request.
+/// Returns the number of files removed. The `.invalid.db` restore file is
+/// intentionally preserved for inspection.
+pub fn cleanup_stale_temp_files(data_dir: &Path) -> usize {
+    let Ok(entries) = fs::read_dir(data_dir) else {
+        return 0;
+    };
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if (name.starts_with(".ferocast-backup-") || name.starts_with(".ferocast-upload-"))
+            && fs::remove_file(entry.path()).is_ok()
+        {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+/// Writes a consistent copy of `source` to `destination` using SQLite's
+/// backup API. Used before a self-update so an upgrade can be rolled back.
+pub fn snapshot_database(source: &Path, destination: &Path) -> Result<(), String> {
+    if destination.exists() {
+        fs::remove_file(destination).map_err(|e| {
+            format!(
+                "cannot replace old update backup {}: {e}",
+                destination.display()
+            )
+        })?;
+    }
+    let src =
+        Connection::open(source).map_err(|e| format!("cannot open database for backup: {e}"))?;
+    src.backup(rusqlite::DatabaseName::Main, destination, None)
+        .map_err(|e| format!("cannot back up database: {e}"))
+}
+
 /// Applies a staged restore before the database is opened. An invalid staged
 /// file is set aside for inspection instead of preventing startup.
 pub fn apply_pending(data_dir: &Path) -> Result<bool, String> {
@@ -134,6 +173,43 @@ mod tests {
         let bad = dir.path().join("bad.db");
         fs::write(&bad, b"not a sqlite database file").unwrap();
         assert!(validate(&bad).unwrap_err().contains("not a SQLite"));
+    }
+
+    #[test]
+    fn snapshots_a_consistent_database_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("ferocast.db");
+        let copy = dir.path().join(PRE_UPDATE_BACKUP_FILE);
+        {
+            let conn = Connection::open(&db).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                 INSERT INTO settings VALUES ('marker', 'before-update');",
+            )
+            .unwrap();
+        }
+        snapshot_database(&db, &copy).unwrap();
+        let conn = Connection::open_with_flags(&copy, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let value: String = conn
+            .query_row("SELECT value FROM settings WHERE key = 'marker'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(value, "before-update");
+    }
+
+    #[test]
+    fn removes_stale_upload_files_without_touching_the_invalid_restore_marker() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join(".ferocast-upload-old.db"), b"x").unwrap();
+        fs::write(dir.path().join(".ferocast-backup-old.db"), b"x").unwrap();
+        fs::write(dir.path().join("ferocast.restore.invalid.db"), b"x").unwrap();
+        fs::write(dir.path().join("keep.txt"), b"x").unwrap();
+        assert_eq!(cleanup_stale_temp_files(dir.path()), 2);
+        assert!(!dir.path().join(".ferocast-upload-old.db").exists());
+        assert!(!dir.path().join(".ferocast-backup-old.db").exists());
+        assert!(dir.path().join("ferocast.restore.invalid.db").exists());
+        assert!(dir.path().join("keep.txt").exists());
     }
 
     #[test]

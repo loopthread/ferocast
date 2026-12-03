@@ -27,6 +27,17 @@ use crate::storage::sqlite::SavedTorrent;
 
 /// How long a new magnet may wait for peers to send its metadata.
 const METADATA_TIMEOUT: Duration = Duration::from_secs(60);
+/// Bound waits that hold shared stream capacity or lifecycle locks.
+const STREAM_INIT_TIMEOUT: Duration = Duration::from_secs(15);
+const STREAM_OPEN_TIMEOUT: Duration = Duration::from_secs(15);
+const SUBTITLE_READ_TIMEOUT: Duration = Duration::from_secs(30);
+const PRELOAD_TIMEOUT: Duration = Duration::from_secs(20);
+const TORRENT_INIT_TIMEOUT: Duration = Duration::from_secs(30);
+/// Concurrent adds are capped so metadata downloads cannot exhaust the
+/// session or the process's network/file resources.
+const MAX_CONCURRENT_ADDS: usize = 4;
+/// Preloads are best-effort and must not consume all playback slots.
+const MAX_CONCURRENT_PRELOADS: usize = 2;
 
 fn validate_torrent_bytes(bytes: &[u8]) -> Result<(), ServiceError> {
     use crate::services::torrent::{MAX_TORRENT_FILES, MAX_TORRENT_METADATA_BYTES};
@@ -332,6 +343,9 @@ pub struct LibrqbitTorrentService {
     /// Bound concurrent readers below librqbit's global permit count and reject
     /// overflow instead of queueing slow clients indefinitely.
     stream_slots: Arc<Semaphore>,
+    /// Keep optional preload work from consuming the playback pool.
+    preload_slots: Arc<Semaphore>,
+    add_slots: Arc<Semaphore>,
     viewed: Mutex<HashMap<String, (Vec<ViewedEntry>, Instant)>>,
     pending: Mutex<Vec<String>>,
     /// Cache folders being filled by an add that isn't saved yet. The orphan
@@ -408,6 +422,8 @@ impl LibrqbitTorrentService {
             lifecycle: Mutex::new(HashMap::new()),
             active_streams: Arc::new(Mutex::new(HashMap::new())),
             stream_slots: Arc::new(Semaphore::new(8)),
+            preload_slots: Arc::new(Semaphore::new(MAX_CONCURRENT_PRELOADS)),
+            add_slots: Arc::new(Semaphore::new(MAX_CONCURRENT_ADDS)),
             viewed: Mutex::new(HashMap::new()),
             pending: Mutex::new(pending_hashes),
             placing: Mutex::new(HashSet::new()),
@@ -436,6 +452,20 @@ impl LibrqbitTorrentService {
             .unwrap_or_else(|p| p.into_inner())
             .get(hash)
             .is_some_and(|count| *count > 0)
+    }
+
+    async fn acquire_add_slot(&self) -> Result<OwnedSemaphorePermit, ServiceError> {
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            self.add_slots.clone().acquire_owned(),
+        )
+        .await
+        .map_err(|_| {
+            ServiceError::TooManyRequests(
+                "too many torrents are being added; try again shortly".into(),
+            )
+        })?
+        .map_err(|_| ServiceError::Internal("torrent add semaphore closed".into()))
     }
 
     fn begin_stream(&self, hash: &str) -> ActiveStreamGuard {
@@ -495,22 +525,36 @@ impl LibrqbitTorrentService {
                     .map(|name| name.to_string_lossy().into_owned())
             }));
         }
-        let Ok(entries) = std::fs::read_dir(&self.cache_root) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if !sweepable(&name, &keep, &placing) {
-                continue;
-            }
-            tracing::info!(path = %path.display(), "removing unused cache entry");
-            let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
-            let _ = if is_dir {
-                std::fs::remove_dir_all(&path)
-            } else {
-                std::fs::remove_file(&path)
+        let cache_root = self.cache_root.clone();
+        let removed = tokio::task::spawn_blocking(move || {
+            let mut removed = Vec::new();
+            let Ok(entries) = std::fs::read_dir(&cache_root) else {
+                return removed;
             };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if !sweepable(&name, &keep, &placing) {
+                    continue;
+                }
+                let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
+                let _ = if is_dir {
+                    std::fs::remove_dir_all(&path)
+                } else {
+                    std::fs::remove_file(&path)
+                };
+                removed.push(path);
+            }
+            removed
+        })
+        .await;
+        match removed {
+            Ok(paths) => {
+                for path in paths {
+                    tracing::info!(path = %path.display(), "removed unused cache entry");
+                }
+            }
+            Err(e) => tracing::warn!("cache orphan sweep failed: {e}"),
         }
     }
 
@@ -847,7 +891,27 @@ impl LibrqbitTorrentService {
             ));
         }
 
-        handle.wait_until_initialized().await.ok();
+        match tokio::time::timeout(TORRENT_INIT_TIMEOUT, handle.wait_until_initialized()).await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => {
+                self.session
+                    .delete(TorrentIdOrHash::Hash(handle.info_hash()), false)
+                    .await
+                    .ok();
+                return Err(ServiceError::Internal(format!(
+                    "torrent did not initialize: {e}"
+                )));
+            }
+            Err(_) => {
+                self.session
+                    .delete(TorrentIdOrHash::Hash(handle.info_hash()), false)
+                    .await
+                    .ok();
+                return Err(ServiceError::Upstream(
+                    "timed out waiting for torrent metadata; try again".into(),
+                ));
+            }
+        }
 
         let info = Self::make_info(&handle, &meta, &link);
         if let Err(e) = self
@@ -980,8 +1044,10 @@ impl LibrqbitTorrentService {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .remove(hash);
-        if let Some(dir) = &entry.cache_dir {
-            clear_cache_contents(dir)?;
+        if let Some(dir) = entry.cache_dir.clone() {
+            tokio::task::spawn_blocking(move || clear_cache_contents(&dir))
+                .await
+                .map_err(|e| format!("cache cleanup task failed: {e}"))??;
         }
         Ok(true)
     }
@@ -1016,18 +1082,22 @@ impl LibrqbitTorrentService {
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .remove(hash)
-                .ok_or(ServiceError::NotFound)?
-                .cache_dir
+                .and_then(|torrent| torrent.cache_dir)
         };
         self.viewed
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .remove(hash);
-        if let Some(dir) = cache_dir
-            && let Err(e) = std::fs::remove_dir_all(dir)
-            && e.kind() != std::io::ErrorKind::NotFound
-        {
-            tracing::warn!(%hash, "could not remove torrent cache folder: {e}");
+        if let Some(dir) = cache_dir {
+            let remove = tokio::task::spawn_blocking(move || std::fs::remove_dir_all(dir)).await;
+            match remove {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) if e.kind() != std::io::ErrorKind::NotFound => {
+                    tracing::warn!(%hash, "could not remove torrent cache folder: {e}");
+                }
+                Ok(Err(_)) => {}
+                Err(e) => tracing::warn!(%hash, "cache removal task failed: {e}"),
+            }
         }
         Ok(())
     }
@@ -1090,6 +1160,7 @@ impl TorrentService for LibrqbitTorrentService {
         if req.link.trim().is_empty() {
             return Err(ServiceError::Invalid("link is empty".into()));
         }
+        let _add_slot = self.acquire_add_slot().await?;
         // Known torrents are returned as they are, without asking the network again.
         if let Some(hash) = info_hash_from_link(&req.link) {
             let lock = self.lifecycle_lock(&hash);
@@ -1149,6 +1220,7 @@ impl TorrentService for LibrqbitTorrentService {
         if bytes.is_empty() {
             return Err(ServiceError::Invalid("empty torrent".into()));
         }
+        let _add_slot = self.acquire_add_slot().await?;
         let bytes = sanitize_torrent_bytes(bytes, allow_trackers)?;
         let placement = self.new_placement().await;
         let meta = Meta {
@@ -1308,14 +1380,28 @@ impl TorrentService for LibrqbitTorrentService {
             (entry.handle.clone(), lease)
         };
 
-        handle.wait_until_initialized().await.ok();
+        match tokio::time::timeout(STREAM_INIT_TIMEOUT, handle.wait_until_initialized()).await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => {
+                return Err(ServiceError::Internal(format!(
+                    "torrent did not initialize: {e}"
+                )));
+            }
+            Err(_) => {
+                return Err(ServiceError::Upstream(
+                    "timed out waiting for torrent data; try again".into(),
+                ));
+            }
+        }
 
         let file_index = file_id.saturating_sub(1);
-        let mut stream = handle
-            .clone()
-            .stream(file_index)
-            .await
-            .map_err(|e| ServiceError::Internal(e.to_string()))?;
+        let mut stream =
+            tokio::time::timeout(STREAM_OPEN_TIMEOUT, handle.clone().stream(file_index))
+                .await
+                .map_err(|_| {
+                    ServiceError::Upstream("timed out opening the torrent file; try again".into())
+                })?
+                .map_err(|e| ServiceError::Internal(e.to_string()))?;
 
         let size = stream.len();
 
@@ -1350,9 +1436,11 @@ impl TorrentService for LibrqbitTorrentService {
         use tokio::io::AsyncReadExt;
         let mut reader = sr.reader.take(MAX_SUBTITLE_BYTES as u64 + 1);
         let mut buf = Vec::new();
-        reader
-            .read_to_end(&mut buf)
+        tokio::time::timeout(SUBTITLE_READ_TIMEOUT, reader.read_to_end(&mut buf))
             .await
+            .map_err(|_| {
+                ServiceError::Upstream("timed out reading the subtitle file; try again".into())
+            })?
             .map_err(|e| ServiceError::Internal(e.to_string()))?;
         if buf.len() > MAX_SUBTITLE_BYTES {
             return Err(ServiceError::Invalid("subtitle file is too large".into()));
@@ -1361,24 +1449,34 @@ impl TorrentService for LibrqbitTorrentService {
     }
 
     async fn preload(&self, hash: &str, file_id: usize) {
-        let read_ahead_mb = self.settings.read().await.cache.read_ahead_mb;
-        let target = if read_ahead_mb > 0 {
-            read_ahead_mb as usize * 1024 * 1024
-        } else {
-            4 * 1024 * 1024
+        // Best-effort only: if both preload slots are busy, let playback start
+        // without warming the buffer rather than queueing behind slow peers.
+        let Ok(_permit) = self.preload_slots.clone().try_acquire_owned() else {
+            return;
+        };
+        let target = {
+            let read_ahead = self.settings.read().await.cache.read_ahead_bytes();
+            if read_ahead > 0 {
+                read_ahead
+            } else {
+                4 * 1024 * 1024
+            }
         };
         if let Ok(sr) = self.open_stream(hash, file_id, None).await {
             let mut reader = sr.reader;
-            let mut buf = vec![0u8; 65536];
-            use tokio::io::AsyncReadExt;
-            let mut total = 0usize;
-            while total < target {
-                match reader.read(&mut buf).await {
-                    Ok(0) => break,
-                    Ok(n) => total += n,
-                    Err(_) => break,
+            let _ = tokio::time::timeout(PRELOAD_TIMEOUT, async {
+                let mut buf = vec![0u8; 65536];
+                use tokio::io::AsyncReadExt;
+                let mut total = 0usize;
+                while total < target {
+                    match reader.read(&mut buf).await {
+                        Ok(0) => break,
+                        Ok(n) => total += n,
+                        Err(_) => break,
+                    }
                 }
-            }
+            })
+            .await;
         }
     }
 
@@ -1400,48 +1498,61 @@ impl TorrentService for LibrqbitTorrentService {
         };
         let mut skipped = HashSet::new();
         loop {
-            let (used, candidates) = {
+            let (memory_used, disk_paths, candidates) = {
                 let loaded = self.torrents.lock().unwrap_or_else(|p| p.into_inner());
                 let unloaded = self.unloaded.lock().unwrap_or_else(|p| p.into_inner());
-                let used: u64 = loaded
-                    .values()
-                    .map(|e| {
-                        if let Some(dir) = &e.cache_dir {
-                            disk_usage(dir)
-                        } else {
-                            let st = e.handle.stats();
-                            // Account for in-memory overhead (~10%).
-                            let base = have_bytes(&st.file_progress, st.progress_bytes);
-                            base + base / 10
-                        }
-                    })
-                    .sum::<u64>()
-                    + unloaded
-                        .values()
-                        .filter_map(|t| t.cache_dir.as_ref())
-                        .map(|dir| disk_usage(dir))
-                        .sum::<u64>();
-                let candidates: Vec<(String, Instant)> = loaded
-                    .iter()
-                    .map(|(h, e)| (h.clone(), e.last_used))
-                    .collect();
-                (used, candidates)
+                let mut memory_used = 0u64;
+                let mut disk_paths = Vec::new();
+                let mut candidates = Vec::with_capacity(loaded.len());
+                for (hash, entry) in loaded.iter() {
+                    candidates.push((hash.clone(), entry.last_used));
+                    if let Some(dir) = &entry.cache_dir {
+                        disk_paths.push(dir.clone());
+                    } else {
+                        let st = entry.handle.stats();
+                        // Account for in-memory overhead (~10%).
+                        let base = have_bytes(&st.file_progress, st.progress_bytes);
+                        memory_used = memory_used.saturating_add(base.saturating_add(base / 10));
+                    }
+                }
+                for torrent in unloaded.values() {
+                    if let Some(dir) = &torrent.cache_dir {
+                        disk_paths.push(dir.clone());
+                    }
+                }
+                (memory_used, disk_paths, candidates)
             };
+            let disk_used = if disk_paths.is_empty() {
+                0
+            } else {
+                match tokio::task::spawn_blocking(move || {
+                    disk_paths.iter().map(|path| disk_usage(path)).sum::<u64>()
+                })
+                .await
+                {
+                    Ok(used) => used,
+                    Err(e) => {
+                        tracing::warn!("could not measure cache usage; skipping eviction: {e}");
+                        return;
+                    }
+                }
+            };
+            let used = memory_used.saturating_add(disk_used);
             if used <= limit {
                 return;
             }
             let mut victim_hash = None;
             let mut victim_time = None;
-            for (h, t) in candidates {
+            for (hash, last_used) in candidates {
                 // Eviction is based on recency, not link count: evicted torrents
                 // keep their metadata and are restored lazily on next access, so
                 // linked library items keep working.
-                if !pinned.contains(&h)
-                    && !skipped.contains(&h)
-                    && victim_time.is_none_or(|vt| t < vt)
+                if !pinned.contains(&hash)
+                    && !skipped.contains(&hash)
+                    && victim_time.is_none_or(|time| last_used < time)
                 {
-                    victim_time = Some(t);
-                    victim_hash = Some(h);
+                    victim_time = Some(last_used);
+                    victim_hash = Some(hash);
                 }
             }
             let Some(hash) = victim_hash else {
@@ -1486,6 +1597,19 @@ impl TorrentService for LibrqbitTorrentService {
         let mut inmem = self.viewed.lock().unwrap_or_else(|p| p.into_inner());
         inmem.insert(hash.to_string(), (entries.clone(), Instant::now()));
         entries
+    }
+
+    async fn list_viewed_many(&self, hashes: &[String]) -> Vec<ViewedEntry> {
+        self.storage
+            .list_viewed_many(hashes)
+            .await
+            .into_iter()
+            .map(|(hash, file_index, time_code)| ViewedEntry {
+                hash,
+                file_index,
+                time_code,
+            })
+            .collect()
     }
 
     async fn mark_viewed(&self, entry: ViewedEntry) {
@@ -1764,6 +1888,14 @@ mod tests {
                 .unwrap()
                 .ends_with(&saved.cache_dir)
         );
+    }
+
+    #[tokio::test]
+    async fn removing_a_missing_torrent_is_idempotent() {
+        let dir = tempfile::tempdir().unwrap();
+        let (service, _storage) = test_service(dir.path(), false).await;
+        service.remove("missing").await.unwrap();
+        service.remove_force("missing").await.unwrap();
     }
 
     #[tokio::test]

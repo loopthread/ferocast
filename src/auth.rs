@@ -43,6 +43,36 @@ pub fn verify_password(hash: &str, password: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// Argon2 is deliberately expensive. Running it on an async worker can stall
+/// every request on that thread, so all request-path hashing goes through the
+/// blocking pool. The semaphore also keeps a login flood from filling the
+/// blocking pool with memory-hungry Argon2 jobs.
+const MAX_CONCURRENT_PASSWORD_JOBS: usize = 4;
+static PASSWORD_JOBS: LazyLock<tokio::sync::Semaphore> =
+    LazyLock::new(|| tokio::sync::Semaphore::new(MAX_CONCURRENT_PASSWORD_JOBS));
+
+pub async fn hash_password_blocking(password: &str) -> Result<String, String> {
+    let password = password.to_string();
+    let _permit = PASSWORD_JOBS
+        .acquire()
+        .await
+        .map_err(|_| "password hashing is unavailable".to_string())?;
+    tokio::task::spawn_blocking(move || hash_password(&password))
+        .await
+        .map_err(|e| format!("password hashing task failed: {e}"))?
+}
+
+pub async fn verify_password_blocking(hash: &str, password: &str) -> bool {
+    let hash = hash.to_string();
+    let password = password.to_string();
+    let Ok(_permit) = PASSWORD_JOBS.acquire().await else {
+        return false;
+    };
+    tokio::task::spawn_blocking(move || verify_password(&hash, &password))
+        .await
+        .unwrap_or(false)
+}
+
 const BASIC_CACHE_TTL: Duration = Duration::from_secs(60);
 
 // Only successful verifications are cached. The key is a SHA-256 digest of the
@@ -220,10 +250,7 @@ async fn current_user(
         .map(str::to_string)
         .or(query_token);
     if let Some(tok) = token {
-        let Some(username) = state.storage.session_user(&tok).await else {
-            return Ok(None);
-        };
-        let Some((_, _, role)) = state.storage.get_user(&username).await else {
+        let Some((username, role)) = state.storage.session_identity(&tok).await else {
             return Ok(None);
         };
         return Ok(Some(CurrentUser { username, role }));
@@ -274,10 +301,7 @@ async fn basic_password_matches(username: &str, hash: &str, password: &str) -> b
             return true;
         }
     }
-    let (hash_owned, password_owned) = (hash.to_string(), password.to_string());
-    let ok = tokio::task::spawn_blocking(move || verify_password(&hash_owned, &password_owned))
-        .await
-        .unwrap_or(false);
+    let ok = verify_password_blocking(hash, password).await;
     if ok {
         let mut guard = BASIC_CACHE.lock().unwrap_or_else(|p| p.into_inner());
         guard.insert(key, Instant::now());

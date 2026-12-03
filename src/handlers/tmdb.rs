@@ -28,8 +28,8 @@ pub async fn set(
             "TMDB cache can be at most {MAX_TMDB_CACHE_HOURS} hours"
         )));
     }
-    let mut current = state.settings.write().await;
-    let mut next = current.clone();
+    let _write_guard = state.settings_write_lock.lock().await;
+    let mut next = state.settings.read().await.clone();
     next.tmdb = cfg.clone();
     let val = serde_json::to_string(&next).map_err(|e| ServiceError::Internal(e.to_string()))?;
     state
@@ -37,6 +37,6 @@ pub async fn set(
         .set_setting("settings", &val)
         .await
         .map_err(ServiceError::Internal)?;
-    *current = next;
+    *state.settings.write().await = next;
     Ok(Json(cfg))
 }

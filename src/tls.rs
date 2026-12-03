@@ -81,14 +81,22 @@ pub fn load_config(cert_path: &Path, key_path: &Path) -> Result<Arc<ServerConfig
     let certs: Vec<CertificateDer<'static>> = rustls_pemfile::certs(&mut &cert_pem[..])
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())?;
-    let key = rustls_pemfile::pkcs8_private_keys(&mut &key_pem[..])
-        .next()
-        .ok_or("no pkcs8 key found")?
-        .map_err(|e| e.to_string())?;
+
+    // Accept the common PEM key formats instead of failing on a valid PKCS#1
+    // or SEC1 key just because it is not PKCS#8.
+    let key = if let Some(key) = rustls_pemfile::pkcs8_private_keys(&mut &key_pem[..]).next() {
+        rustls::pki_types::PrivateKeyDer::Pkcs8(key.map_err(|e| e.to_string())?)
+    } else if let Some(key) = rustls_pemfile::rsa_private_keys(&mut &key_pem[..]).next() {
+        rustls::pki_types::PrivateKeyDer::Pkcs1(key.map_err(|e| e.to_string())?)
+    } else if let Some(key) = rustls_pemfile::ec_private_keys(&mut &key_pem[..]).next() {
+        rustls::pki_types::PrivateKeyDer::Sec1(key.map_err(|e| e.to_string())?)
+    } else {
+        return Err("no supported private key found (expected PKCS#8, PKCS#1, or SEC1 PEM)".into());
+    };
 
     let config = ServerConfig::builder()
         .with_no_client_auth()
-        .with_single_cert(certs, rustls::pki_types::PrivateKeyDer::Pkcs8(key))
+        .with_single_cert(certs, key)
         .map_err(|e| e.to_string())?;
     Ok(Arc::new(config))
 }

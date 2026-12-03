@@ -73,7 +73,8 @@ async fn get_json(
     }
     let sep = if path.contains('?') { '&' } else { '?' };
     let url = format!("{base}{path}{sep}api_key={key}");
-    let client = crate::http::client(&settings.proxy);
+    let client = crate::http::client(&settings.proxy)
+        .map_err(|e| format!("cannot configure TMDB HTTP client: {e}"))?;
     let resp = client
         .get(&url)
         .send()
@@ -82,7 +83,12 @@ async fn get_json(
     if !resp.status().is_success() {
         return Err(format!("tmdb http {}", resp.status()));
     }
-    let body = resp.text().await.map_err(|e| e.without_url().to_string())?;
+    let body = crate::http::response_text_limited(
+        resp,
+        crate::http::MAX_UPSTREAM_RESPONSE_BYTES,
+        "TMDB response",
+    )
+    .await?;
     let json: serde_json::Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
     if max_age > 0 {
         let _ = storage.tmdb_cache_put(&cache_key, &body).await;

@@ -77,7 +77,7 @@ Then open <http://localhost:8090>. The first-run admin password is printed in th
 - Sign in as `admin` with the printed password and change it under **Settings**.
 - Create additional accounts from the **Admin Console**, or enable self-signup there.
 - Each user gets their own media library and torrent ownership rules.
-- The data directory contains `ferocast.db`, the torrent cache under `cache/`, and generated TLS files under `tls/` when HTTPS is enabled.
+- The data directory contains `ferocast.db`, the torrent cache under `cache/`, and generated TLS files under `tls/` when HTTPS is enabled. A `ferocast.lock` file prevents two processes from opening the same directory at once.
 
 ## Everyday use
 
@@ -129,7 +129,7 @@ Enable HTTPS in the Admin Console. If certificate and key paths are left blank, 
 
 - **Backup** in the Admin Console downloads the SQLite database. The torrent cache is not included. Back up before upgrading.
 - **Restore** uploads and validates a database, then stages it for the next restart.
-- Updates are read from the project's GitHub releases, which include Linux, macOS, and Windows binaries. Standalone installs can run `ferocast --update-check` at any time; stop the server before running `ferocast --update`, which downloads the asset for your platform and replaces the binary after keeping a `.bak` copy.
+- Updates are read from the project's GitHub releases, which include Linux, macOS, and Windows binaries. Standalone installs can run `ferocast --update-check` at any time; stop the server before running `ferocast --update`, which backs up the database to `ferocast.db.pre-update`, smoke-tests the downloaded binary, and replaces it after keeping a `.bak` copy (atomically on Unix; via a helper on Windows).
 - Docker users should pull or rebuild the image rather than self-updating inside the container.
 
 ## API and integrations

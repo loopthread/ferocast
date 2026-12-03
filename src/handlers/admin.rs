@@ -13,6 +13,7 @@ use std::sync::LazyLock;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::RwLock as AsyncRwLock;
+use tokio_util::io::ReaderStream;
 use utoipa::ToSchema;
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
@@ -35,6 +36,15 @@ pub struct CheckQuery {
 struct CachedUpdate {
     checked_at: Instant,
     status: UpdateStatus,
+}
+
+/// Removes an upload temp file on every return path, including early errors.
+struct TempFileGuard(std::path::PathBuf);
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
 }
 
 static UPDATE_CACHE: LazyLock<AsyncRwLock<Option<CachedUpdate>>> =
@@ -60,7 +70,8 @@ async fn cached_status(state: &AppState, force: bool) -> Result<UpdateStatus, Se
     }
 
     let settings = state.settings.read().await.clone();
-    let client = crate::http::client_with_timeout(&settings.proxy, Duration::from_secs(120));
+    let client = crate::http::client_with_timeout(&settings.proxy, Duration::from_secs(120))
+        .map_err(|e| ServiceError::Internal(format!("cannot configure update client: {e}")))?;
     let info = crate::updater::check_with_client(&state.update_url, &client)
         .await
         .map_err(ServiceError::Upstream)?;
@@ -119,31 +130,57 @@ pub async fn backup(State(state): State<AppState>) -> Result<Response, ServiceEr
         .storage
         .data_dir()
         .join(format!(".ferocast-backup-{}.db", uuid::Uuid::new_v4()));
+    let _temp_guard = TempFileGuard(temp.clone());
     let result = async {
         state
             .storage
             .backup_to(&temp)
             .await
             .map_err(ServiceError::Internal)?;
-        tokio::fs::read(&temp)
+        let file = tokio::fs::File::open(&temp)
             .await
-            .map_err(|e| ServiceError::Internal(e.to_string()))
+            .map_err(|e| ServiceError::Internal(e.to_string()))?;
+        let length = file
+            .metadata()
+            .await
+            .map_err(|e| ServiceError::Internal(e.to_string()))?
+            .len();
+        // Unix can stream from the open descriptor after unlinking the path.
+        // Other platforms read the snapshot into memory and remove it at once;
+        // startup cleanup also removes any file left by an interrupted request.
+        #[cfg(unix)]
+        let body = {
+            let _ = tokio::fs::remove_file(&temp).await;
+            Body::from_stream(ReaderStream::new(file))
+        };
+        #[cfg(not(unix))]
+        let body = {
+            drop(file);
+            let bytes = tokio::fs::read(&temp)
+                .await
+                .map_err(|e| ServiceError::Internal(e.to_string()))?;
+            let _ = tokio::fs::remove_file(&temp).await;
+            Body::from(bytes)
+        };
+        Ok::<_, ServiceError>((length, body))
     }
     .await;
-    let bytes = match result {
-        Ok(bytes) => bytes,
+    let (length, body) = match result {
+        Ok(result) => result,
         Err(e) => {
             let _ = tokio::fs::remove_file(&temp).await;
             return Err(e);
         }
     };
-    let _ = tokio::fs::remove_file(&temp).await;
 
     let mut response = Response::builder()
         .status(StatusCode::OK)
-        .body(Body::from(bytes))
+        .body(body)
         .map_err(|e| ServiceError::Internal(e.to_string()))?;
     let headers = response.headers_mut();
+    if let Ok(value) = HeaderValue::from_str(&length.to_string()) {
+        headers.insert(header::CONTENT_LENGTH, value);
+    }
     if let Ok(v) = HeaderValue::from_str("application/octet-stream") {
         headers.insert(header::CONTENT_TYPE, v);
     }
@@ -174,6 +211,7 @@ pub async fn restore(
         .storage
         .data_dir()
         .join(format!(".ferocast-upload-{}.db", uuid::Uuid::new_v4()));
+    let _temp_guard = TempFileGuard(temp.clone());
     let mut file = tokio::fs::File::create(&temp)
         .await
         .map_err(|e| ServiceError::Internal(e.to_string()))?;

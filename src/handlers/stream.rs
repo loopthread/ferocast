@@ -58,18 +58,11 @@ async fn play_inner(
     } else {
         sr.reader
     };
-    let read_ahead_mb = state.settings.read().await.cache.read_ahead_mb;
-    let reader = if read_ahead_mb > 0 {
-        let capacity = (read_ahead_mb as usize)
-            .saturating_mul(1024)
-            .saturating_mul(1024);
-        if capacity == 0 {
-            reader
-        } else {
-            Box::pin(tokio::io::BufReader::with_capacity(capacity, reader))
-        }
-    } else {
+    let capacity = state.settings.read().await.cache.read_ahead_bytes();
+    let reader = if capacity == 0 {
         reader
+    } else {
+        Box::pin(tokio::io::BufReader::with_capacity(capacity, reader))
     };
     let stream = ReaderStream::new(reader);
     let body = Body::from_stream(stream);

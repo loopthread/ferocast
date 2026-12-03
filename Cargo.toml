@@ -1,6 +1,6 @@
 [package]
 name = "ferocast"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 
 [dependencies]
@@ -19,7 +19,7 @@ async-trait = "0.1"
 thiserror = "2"
 tokio-util = { version = "0.7", features = ["io"] }
 uuid = { version = "1", features = ["v4"] }
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.32", features = ["backup", "bundled"] }
 dirs = "5"
 clap = { version = "4", features = ["derive"] }
 base64 = "0.22"

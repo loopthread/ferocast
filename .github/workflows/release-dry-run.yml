@@ -1,0 +1,144 @@
+name: Release dry run
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    # Validate the dry-run workflow itself whenever it changes. Normal pushes
+    # still rely on the manual workflow_dispatch trigger.
+    paths: [".github/workflows/release-dry-run.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.9
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - run: pnpm install --frozen-lockfile
+        working-directory: web
+
+      - run: pnpm build
+        working-directory: web
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+          if-no-files-found: error
+          retention-days: 1
+
+  smoke:
+    needs: web
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-latest
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-24.04-arm
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+          - target: x86_64-apple-darwin
+            os: macos-latest
+          - target: aarch64-apple-darwin
+            os: macos-latest
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libssl-dev pkg-config
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: dry-run-${{ matrix.target }}
+
+      - name: Install Rust target
+        run: rustup target add ${{ matrix.target }}
+
+      - name: Build
+        run: cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Smoke test (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          bin="target/${{ matrix.target }}/release/ferocast"
+          "$bin" --version
+
+          data="$(mktemp -d)"
+          log="$(mktemp)"
+          "$bin" --data-dir "$data" --host 127.0.0.1 --port 18090 >"$log" 2>&1 &
+          pid=$!
+          cleanup() {
+            kill "$pid" 2>/dev/null || true
+            wait "$pid" 2>/dev/null || true
+            rm -rf "$data" "$log"
+          }
+          trap cleanup EXIT
+
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:18090/health >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:18090/health
+          curl -fsS http://127.0.0.1:18090/ready
+
+      - name: Smoke test (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $bin = "target/${{ matrix.target }}/release/ferocast.exe"
+          & $bin --version
+
+          $data = Join-Path $env:RUNNER_TEMP "ferocast-smoke"
+          New-Item -ItemType Directory -Force -Path $data | Out-Null
+          $log = Join-Path $env:RUNNER_TEMP "ferocast-smoke.log"
+          $err = Join-Path $env:RUNNER_TEMP "ferocast-smoke.err"
+          $proc = Start-Process -FilePath $bin `
+            -ArgumentList @("--data-dir", $data, "--host", "127.0.0.1", "--port", "18090") `
+            -PassThru -RedirectStandardOutput $log -RedirectStandardError $err
+          try {
+            $ready = $false
+            for ($i = 0; $i -lt 30; $i++) {
+              try {
+                Invoke-RestMethod -Uri "http://127.0.0.1:18090/health" -TimeoutSec 2 | Out-Null
+                $ready = $true
+                break
+              } catch {
+                Start-Sleep -Seconds 1
+              }
+            }
+            if (-not $ready) {
+              throw "server did not start: $(Get-Content $log -Raw) $(Get-Content $err -Raw)"
+            }
+            Invoke-RestMethod -Uri "http://127.0.0.1:18090/health" | ConvertTo-Json -Compress
+            Invoke-RestMethod -Uri "http://127.0.0.1:18090/ready" | ConvertTo-Json -Compress
+          } finally {
+            Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+            Remove-Item -Recurse -Force $data -ErrorAction SilentlyContinue
+          }

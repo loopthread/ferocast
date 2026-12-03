@@ -14,15 +14,30 @@ pub async fn set(
     Json(s): Json<AppSettings>,
 ) -> Result<Json<AppSettings>, ServiceError> {
     s.validate().map_err(ServiceError::Invalid)?;
+    if s.https.enabled && s.https.port == state.http_port {
+        return Err(ServiceError::Invalid(
+            "HTTPS port must differ from the HTTP port".into(),
+        ));
+    }
+    if s.https.enabled
+        && !s.https.cert_path.trim().is_empty()
+        && !s.https.key_path.trim().is_empty()
+    {
+        crate::tls::load_config(
+            std::path::Path::new(s.https.cert_path.trim()),
+            std::path::Path::new(s.https.key_path.trim()),
+        )
+        .map_err(|e| ServiceError::Invalid(format!("HTTPS certificate/key is invalid: {e}")))?;
+    }
     let val = serde_json::to_string(&s).map_err(|e| ServiceError::Internal(e.to_string()))?;
-    // Hold the write lock across persisting so concurrent updates can't leave
-    // the saved copy and the in-memory copy disagreeing.
-    let mut current = state.settings.write().await;
+    // Serialize writers, but do not hold the settings read lock across the
+    // SQLite write: every request reads settings and should not wait for disk.
+    let _write_guard = state.settings_write_lock.lock().await;
     state
         .storage
         .set_setting("settings", &val)
         .await
         .map_err(ServiceError::Internal)?;
-    *current = s.clone();
+    *state.settings.write().await = s.clone();
     Ok(Json(s))
 }

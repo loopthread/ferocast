@@ -1,8 +1,8 @@
-use axum::{Json, extract::State};
+use axum::{Json, extract::State, http::StatusCode};
 use serde::Serialize;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::state::AppState;
 use utoipa::ToSchema;
@@ -46,14 +46,37 @@ pub async fn health(State(_state): State<AppState>) -> Json<Health> {
 pub struct Ready {
     pub status: &'static str,
     pub restoring: bool,
+    pub database: &'static str,
 }
 
-#[utoipa::path(get, path = "/ready", responses((status = 200, body = Ready)))]
-pub async fn ready(State(_state): State<AppState>) -> Json<Ready> {
-    Json(Ready {
-        status: "ready",
-        restoring: is_restoring(),
-    })
+#[utoipa::path(
+    get,
+    path = "/ready",
+    responses(
+        (status = 200, body = Ready),
+        (status = 503, description = "Database is unavailable")
+    )
+)]
+pub async fn ready(State(state): State<AppState>) -> (StatusCode, Json<Ready>) {
+    // Keep the probe bounded: a busy or locked database must not make the
+    // readiness endpoint hang forever.
+    let database_ok = matches!(
+        tokio::time::timeout(Duration::from_secs(2), state.storage.ping()).await,
+        Ok(Ok(()))
+    );
+    let status = if database_ok {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    };
+    (
+        status,
+        Json(Ready {
+            status: if database_ok { "ready" } else { "not ready" },
+            restoring: is_restoring(),
+            database: if database_ok { "ok" } else { "unavailable" },
+        }),
+    )
 }
 
 #[utoipa::path(get, path = "/echo", responses((status = 200)))]

@@ -1,4 +1,4 @@
-use crate::auth::{hash_password, verify_password};
+use crate::auth::{hash_password_blocking, verify_password_blocking};
 use crate::error::ServiceError;
 use crate::state::AppState;
 use axum::{
@@ -64,7 +64,9 @@ pub async fn add(
     if state.storage.user_exists(&username).await {
         return Err(ServiceError::Conflict("username is taken".into()));
     }
-    let hash = hash_password(&req.password).map_err(ServiceError::Internal)?;
+    let hash = hash_password_blocking(&req.password)
+        .await
+        .map_err(ServiceError::Internal)?;
     state
         .storage
         .create_user(&username, &hash, "user")
@@ -232,7 +234,9 @@ pub async fn signup(
         record_failure(&key);
         return Err(ServiceError::Conflict("username is taken".into()));
     }
-    let hash = hash_password(&req.password).map_err(ServiceError::Internal)?;
+    let hash = hash_password_blocking(&req.password)
+        .await
+        .map_err(ServiceError::Internal)?;
     state
         .storage
         .create_user(&username, &hash, "user")
@@ -264,6 +268,11 @@ pub async fn signup(
 
 type RateEntry = (u32, Instant);
 
+/// Bound the in-memory limiter so a flood of distinct usernames/IPs cannot
+/// grow it without limit. New keys are refused when the table is full; that
+/// fails closed (requests receive 429) instead of growing memory forever.
+const MAX_RATE_LIMIT_KEYS: usize = 10_000;
+
 use std::sync::LazyLock;
 static LIMITS: LazyLock<Mutex<HashMap<String, RateEntry>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -279,6 +288,9 @@ pub(crate) fn check_rate_limit(key: &str) -> bool {
 
 fn record_attempt_at(limits: &mut HashMap<String, RateEntry>, key: &str, now: Instant) -> bool {
     limits.retain(|_, (_, start)| now.duration_since(*start) <= Duration::from_secs(120));
+    if limits.len() >= MAX_RATE_LIMIT_KEYS && !limits.contains_key(key) {
+        return false;
+    }
     let entry = limits.entry(key.to_string()).or_insert((0, now));
     if now.duration_since(entry.1) > Duration::from_secs(60) {
         *entry = (0, now);
@@ -335,7 +347,7 @@ pub async fn login(
         .get_user(&req.username)
         .await
         .ok_or(StatusCode::UNAUTHORIZED)?;
-    if !verify_password(&hash, &req.password) {
+    if !verify_password_blocking(&hash, &req.password).await {
         return Err(StatusCode::UNAUTHORIZED);
     }
     let token = uuid::Uuid::new_v4().to_string();
@@ -382,12 +394,7 @@ pub async fn me(
         .map(str::to_string)
         .or_else(|| crate::auth::cookie_token(&headers))
         .unwrap_or_default();
-    if let Some(username) = state.storage.session_user(&token).await {
-        let (_, _, role) = state
-            .storage
-            .get_user(&username)
-            .await
-            .ok_or(StatusCode::UNAUTHORIZED)?;
+    if let Some((username, role)) = state.storage.session_identity(&token).await {
         return Ok(Json(MeResponse { username, role }));
     }
     Err(StatusCode::UNAUTHORIZED)
@@ -554,11 +561,13 @@ pub async fn change_password(
         .get_user(&user.username)
         .await
         .ok_or(ServiceError::NotFound)?;
-    if !verify_password(&hash, &req.current_password) {
+    if !verify_password_blocking(&hash, &req.current_password).await {
         record_failure(&key);
         return Err(ServiceError::Forbidden("current password is wrong".into()));
     }
-    let new_hash = hash_password(&req.new_password).map_err(ServiceError::Internal)?;
+    let new_hash = hash_password_blocking(&req.new_password)
+        .await
+        .map_err(ServiceError::Internal)?;
     state
         .storage
         .upsert_user(&user.username, &new_hash)
@@ -607,5 +616,16 @@ mod tests {
         let next_window = now + Duration::from_secs(61);
         assert!(record_attempt_at(&mut limits, "login:test", next_window));
         assert_eq!(limits["login:test"], (1, next_window));
+    }
+
+    #[test]
+    fn rate_limit_table_refuses_new_keys_when_full() {
+        let now = Instant::now();
+        let mut limits = HashMap::new();
+        for index in 0..MAX_RATE_LIMIT_KEYS {
+            limits.insert(format!("key-{index}"), (1, now));
+        }
+        assert!(!record_attempt_at(&mut limits, "new-key", now));
+        assert_eq!(limits.len(), MAX_RATE_LIMIT_KEYS);
     }
 }

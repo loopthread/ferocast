@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { api } from "@/api";
+import { api, API_TIMEOUT_MS } from "@/api";
 
 function stubFetch(status: number, body: string, contentType = "application/json") {
   const fn = vi.fn(
@@ -10,7 +10,10 @@ function stubFetch(status: number, body: string, contentType = "application/json
   return fn;
 }
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
 
 describe("api", () => {
   it("shows the server's error message instead of the JSON body", async () => {
@@ -31,5 +34,24 @@ describe("api", () => {
     const headers = (fn.mock.calls[0][1] as RequestInit).headers as Record<string, string>;
     expect(headers["Content-Type"]).toBe("application/json");
     expect(headers["X-Test"]).toBe("1");
+  });
+
+  it("times out a request that never finishes", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        (_url: string, init?: RequestInit) =>
+          new Promise((_resolve, reject) => {
+            init?.signal?.addEventListener("abort", () =>
+              reject(new DOMException("Aborted", "AbortError")),
+            );
+          }),
+      ),
+    );
+
+    const expectation = expect(api("/slow")).rejects.toThrow("Request timed out");
+    await vi.advanceTimersByTimeAsync(API_TIMEOUT_MS);
+    await expectation;
   });
 });

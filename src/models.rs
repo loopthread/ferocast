@@ -147,6 +147,42 @@ pub struct LinkTorrentRequest {
 pub const DEFAULT_TMDB_CACHE_HOURS: u64 = 168;
 /// Longest allowed TMDB cache lifetime, in hours (one year).
 pub const MAX_TMDB_CACHE_HOURS: u64 = 8760;
+/// Upper bound for the per-stream read-ahead buffer. Values are multiplied by
+/// 1024 twice, so an unbounded setting is an easy way to exhaust memory.
+pub const MAX_READ_AHEAD_MB: i64 = 1024;
+
+fn validate_http_url(label: &str, value: &str) -> Result<(), String> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Ok(());
+    }
+    let parsed = url::Url::parse(value).map_err(|e| format!("{label} is not a valid URL: {e}"))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(format!("{label} must use http or https"));
+    }
+    if parsed.host_str().is_none() {
+        return Err(format!("{label} must include a host"));
+    }
+    Ok(())
+}
+
+fn validate_proxy_url(value: &str) -> Result<(), String> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Ok(());
+    }
+    let parsed = url::Url::parse(value).map_err(|e| format!("proxy URL is not valid: {e}"))?;
+    if !matches!(
+        parsed.scheme(),
+        "http" | "https" | "socks4" | "socks4a" | "socks5" | "socks5h"
+    ) {
+        return Err("proxy URL must use http, https, socks4, socks4a, socks5, or socks5h".into());
+    }
+    if parsed.host_str().is_none() {
+        return Err("proxy URL must include a host".into());
+    }
+    Ok(())
+}
 
 #[derive(ToSchema, Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -209,12 +245,59 @@ impl AppSettings {
         if self.cache.read_ahead_mb < 0 {
             return Err("read-ahead buffer cannot be negative".into());
         }
+        if self.cache.read_ahead_mb > MAX_READ_AHEAD_MB {
+            return Err(format!(
+                "read-ahead buffer can be at most {MAX_READ_AHEAD_MB} MB"
+            ));
+        }
         if self.tmdb.cache_hours > MAX_TMDB_CACHE_HOURS {
             return Err(format!(
                 "TMDB cache can be at most {MAX_TMDB_CACHE_HOURS} hours"
             ));
         }
+        validate_proxy_url(&self.proxy.url)?;
+        validate_http_url("TMDB API URL", &self.tmdb.api_url)?;
+        validate_http_url("TMDB image URL", &self.tmdb.image_url)?;
+        for (index, indexer) in self.torznab_urls.iter().enumerate() {
+            validate_http_url(&format!("Torznab indexer {} URL", index + 1), &indexer.host)?;
+        }
+        if self.https.enabled {
+            for (label, path) in [
+                ("HTTPS certificate path", &self.https.cert_path),
+                ("HTTPS key path", &self.https.key_path),
+            ] {
+                if !path.trim().is_empty() && !std::path::Path::new(path.trim()).is_file() {
+                    return Err(format!("{label} does not point to a readable file"));
+                }
+            }
+        }
         Ok(())
+    }
+
+    /// Repairs settings that would prevent the process from starting. This is
+    /// used only for values loaded from disk; newly saved settings are rejected
+    /// by `validate` instead of being silently repaired.
+    pub fn repair_for_startup(&mut self) {
+        if validate_proxy_url(&self.proxy.url).is_err()
+            || (self.proxy.mode != "peers" && self.proxy.mode != "all")
+        {
+            tracing::warn!("ignoring invalid saved proxy settings");
+            self.proxy = ProxySettings::default();
+        }
+        if self.https.enabled {
+            let pair_ok =
+                self.https.cert_path.trim().is_empty() == self.https.key_path.trim().is_empty();
+            let paths_ok = self.https.cert_path.trim().is_empty()
+                || (std::path::Path::new(self.https.cert_path.trim()).is_file()
+                    && std::path::Path::new(self.https.key_path.trim()).is_file());
+            if self.https.port == 0 || !pair_ok || !paths_ok {
+                tracing::warn!("ignoring invalid saved HTTPS settings");
+                self.https = HttpsSettings::default();
+            }
+        }
+        self.cache.read_ahead_mb = self.cache.read_ahead_mb.clamp(0, MAX_READ_AHEAD_MB);
+        self.cache.size_mb = self.cache.size_mb.max(0);
+        self.tmdb.cache_hours = self.tmdb.cache_hours.min(MAX_TMDB_CACHE_HOURS);
     }
 }
 
@@ -289,6 +372,15 @@ impl Default for CacheSettings {
     }
 }
 
+impl CacheSettings {
+    /// Read-ahead buffer in bytes, saturating instead of overflowing on
+    /// platforms where `usize` is smaller than the saved value.
+    pub fn read_ahead_bytes(&self) -> usize {
+        let mb = u64::try_from(self.read_ahead_mb.clamp(0, MAX_READ_AHEAD_MB)).unwrap_or(0);
+        usize::try_from(mb.saturating_mul(1024 * 1024)).unwrap_or(usize::MAX)
+    }
+}
+
 #[derive(ToSchema, Debug, Clone)]
 pub struct StreamRange {
     pub start: u64,
@@ -343,5 +435,62 @@ mod tmdb_cache_tests {
         let saved: TMDBConfig = serde_json::from_str(r#"{"api_key":"k"}"#).unwrap();
         assert_eq!(saved.cache_hours, DEFAULT_TMDB_CACHE_HOURS);
         assert_eq!(TMDBConfig::default().cache_hours, DEFAULT_TMDB_CACHE_HOURS);
+    }
+
+    #[test]
+    fn settings_validation_rejects_startup_hazards() {
+        let mut settings = AppSettings::default();
+        settings.proxy.url = "not-a-url".into();
+        settings.proxy.mode = "all".into();
+        assert!(settings.validate().is_err());
+
+        let mut settings = AppSettings::default();
+        settings.cache.read_ahead_mb = MAX_READ_AHEAD_MB + 1;
+        assert!(settings.validate().is_err());
+
+        let mut settings = AppSettings::default();
+        settings.torznab_urls.push(TorznabConfig {
+            host: "ftp://indexer.example".into(),
+            ..Default::default()
+        });
+        assert!(settings.validate().is_err());
+
+        let mut settings = AppSettings::default();
+        settings.https.enabled = true;
+        settings.https.cert_path = "/does/not/exist.pem".into();
+        settings.https.key_path = "/does/not/exist.key".into();
+        assert!(settings.validate().is_err());
+    }
+
+    #[test]
+    fn startup_repair_clears_invalid_network_settings_and_clamps_cache() {
+        let mut settings = AppSettings::default();
+        settings.proxy.url = "not-a-url".into();
+        settings.proxy.mode = "all".into();
+        settings.cache.read_ahead_mb = MAX_READ_AHEAD_MB + 100;
+        settings.cache.size_mb = -1;
+        settings.https.enabled = true;
+        settings.https.port = 0;
+
+        settings.repair_for_startup();
+        assert_eq!(settings.proxy.url, "");
+        assert!(!settings.https.enabled);
+        assert_eq!(settings.cache.read_ahead_mb, MAX_READ_AHEAD_MB);
+        assert_eq!(settings.cache.size_mb, 0);
+        assert!(settings.validate().is_ok());
+    }
+
+    #[test]
+    fn read_ahead_bytes_saturates() {
+        let cache = CacheSettings {
+            read_ahead_mb: 32,
+            ..Default::default()
+        };
+        assert_eq!(cache.read_ahead_bytes(), 32 * 1024 * 1024);
+        let cache = CacheSettings {
+            read_ahead_mb: -1,
+            ..Default::default()
+        };
+        assert_eq!(cache.read_ahead_bytes(), 0);
     }
 }

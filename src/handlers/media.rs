@@ -99,29 +99,45 @@ pub async fn list(
     Query(q): Query<ListQuery>,
     Extension(user): Extension<CurrentUser>,
 ) -> Json<Vec<MediaItem>> {
-    let mut saved = state.storage.list_media(&user.username).await;
-    if let Some(s) = &q.search {
-        let s = s.to_lowercase();
-        saved.retain(|m| m.title.to_lowercase().contains(&s));
-    }
-    if let Some(tag) = &q.tag {
-        saved.retain(|m| m.tags.split(',').any(|t| t.trim() == tag));
-    }
-    if q.sort.as_deref() == Some("title") {
-        saved.sort_by(|a, b| a.title.cmp(&b.title));
-    } else if q.sort.as_deref() == Some("rating") {
-        saved.sort_by(|a, b| {
-            b.rating
-                .partial_cmp(&a.rating)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
-    }
-    let offset = q.offset.unwrap_or(0);
-    if let Some(limit) = q.limit {
-        saved = saved.into_iter().skip(offset).take(limit).collect();
-    } else if offset > 0 {
-        saved = saved.into_iter().skip(offset).collect();
-    }
+    // Let SQLite filter, sort, and page the common case. Tag matching still
+    // needs the in-memory split because tags are a comma-separated string.
+    let saved = if q.tag.is_none() {
+        state
+            .storage
+            .list_media_page(
+                &user.username,
+                q.search.as_deref(),
+                q.sort.as_deref(),
+                q.limit,
+                q.offset.unwrap_or(0),
+            )
+            .await
+    } else {
+        let mut saved = state.storage.list_media(&user.username).await;
+        if let Some(s) = &q.search {
+            let s = s.to_lowercase();
+            saved.retain(|m| m.title.to_lowercase().contains(&s));
+        }
+        if let Some(tag) = &q.tag {
+            saved.retain(|m| m.tags.split(',').any(|t| t.trim() == tag));
+        }
+        if q.sort.as_deref() == Some("title") {
+            saved.sort_by(|a, b| a.title.cmp(&b.title));
+        } else if q.sort.as_deref() == Some("rating") {
+            saved.sort_by(|a, b| {
+                b.rating
+                    .partial_cmp(&a.rating)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
+        }
+        let offset = q.offset.unwrap_or(0);
+        if let Some(limit) = q.limit {
+            saved = saved.into_iter().skip(offset).take(limit).collect();
+        } else if offset > 0 {
+            saved = saved.into_iter().skip(offset).collect();
+        }
+        saved
+    };
     // Fetch the torrent list once for all linked torrents.
     let all = state.torrents.list().await;
     let tmap: std::collections::HashMap<String, crate::models::TorrentInfo> =
@@ -482,8 +498,19 @@ pub async fn continue_watching(
     let all_links = state.storage.list_links_for_user(&user.username).await;
     let mut links_by_media: std::collections::HashMap<String, Vec<String>> =
         std::collections::HashMap::new();
+    let mut tracked_hashes = std::collections::HashSet::new();
     for (media_id, hash) in all_links {
+        tracked_hashes.insert(hash.clone());
         links_by_media.entry(media_id).or_default().push(hash);
+    }
+    let tracked_hashes: Vec<String> = tracked_hashes.into_iter().collect();
+    let mut viewed_by_hash: std::collections::HashMap<String, Vec<crate::models::ViewedEntry>> =
+        std::collections::HashMap::new();
+    for entry in state.torrents.list_viewed_many(&tracked_hashes).await {
+        viewed_by_hash
+            .entry(entry.hash.clone())
+            .or_default()
+            .push(entry);
     }
     let mut out = vec![];
     for s in media {
@@ -493,7 +520,10 @@ pub async fn continue_watching(
         let mut resume: Option<(String, usize)> = None;
         for h in &raw_links {
             let Some(info) = tmap.get(h) else { continue };
-            for v in state.torrents.list_viewed(h).await {
+            let Some(viewed) = viewed_by_hash.get(h) else {
+                continue;
+            };
+            for v in viewed {
                 if v.time_code <= 0.0 {
                     continue;
                 }

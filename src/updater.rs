@@ -83,7 +83,7 @@ struct Asset {
 }
 
 pub async fn check(update_url: &str, data_dir: Option<PathBuf>) -> Result<UpdateCheck, String> {
-    let client = build_client(data_dir).await;
+    let client = build_client(data_dir).await?;
     check_with_client(update_url, &client).await
 }
 
@@ -282,6 +282,10 @@ fn select_update(
 }
 
 pub async fn run(update_url: &str, data_dir: Option<PathBuf>) -> Result<(), String> {
+    let _data_dir_lock = match data_dir.as_deref() {
+        Some(dir) if dir.exists() => Some(crate::lock::acquire(dir)?),
+        _ => None,
+    };
     let exe =
         std::env::current_exe().map_err(|e| format!("cannot locate current executable: {e}"))?;
     run_with_exe(&exe, update_url, data_dir).await
@@ -313,7 +317,7 @@ async fn run_with_exe(
         .asset_name
         .ok_or("no matching asset for this platform")?;
     let asset_url = info.asset_url.ok_or("asset has no url")?;
-    let client = build_client(data_dir).await;
+    let client = build_client(data_dir.clone()).await?;
 
     println!("downloading {asset_name}");
     let resp = client
@@ -371,6 +375,28 @@ async fn run_with_exe(
         if let Err(e) = fs::set_permissions(&tmp_path, perms) {
             let _ = fs::remove_file(&tmp_path);
             return Err(format!("cannot chmod temp file: {e}"));
+        }
+    }
+
+    // Refuse to replace a working install with a binary that cannot even print
+    // its version. Tests use a fake archive and skip this check.
+    #[cfg(not(test))]
+    if let Err(e) = smoke_test_binary(&tmp_path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(e);
+    }
+
+    // Keep a pre-update database snapshot so a failed migration can be rolled
+    // back. The data-dir lock means the server is not writing during this copy.
+    if let Some(dir) = data_dir.as_deref() {
+        let db = dir.join("ferocast.db");
+        if db.exists() {
+            let snapshot = dir.join(crate::backup::PRE_UPDATE_BACKUP_FILE);
+            println!("backing up database to {}", snapshot.display());
+            if let Err(e) = crate::backup::snapshot_database(&db, &snapshot) {
+                let _ = fs::remove_file(&tmp_path);
+                return Err(e);
+            }
         }
     }
 
@@ -443,6 +469,23 @@ fn verify_checksum(bytes: &[u8], expected: &str) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(not(test))]
+fn smoke_test_binary(path: &Path) -> Result<(), String> {
+    let output = std::process::Command::new(path)
+        .arg("--version")
+        .output()
+        .map_err(|e| format!("staged update did not start: {e}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!(
+            "staged update failed to start ({}): {}",
+            output.status,
+            stderr.trim()
+        ));
+    }
+    Ok(())
+}
+
 // Unix installs replace the binary directly; Windows uses the delayed helper.
 #[cfg(any(unix, test))]
 fn replace_files(exe: &Path, staged: &Path) -> Result<(), String> {
@@ -450,12 +493,11 @@ fn replace_files(exe: &Path, staged: &Path) -> Result<(), String> {
     if backup.exists() {
         fs::remove_file(&backup).map_err(|e| format!("cannot remove old backup: {e}"))?;
     }
-    fs::rename(exe, &backup).map_err(|e| format!("cannot back up current binary: {e}"))?;
+    // Copy instead of renaming the live binary away. If the process dies before
+    // the staged file is installed, the original executable is still in place.
+    fs::copy(exe, &backup).map_err(|e| format!("cannot back up current binary: {e}"))?;
     if let Err(e) = fs::rename(staged, exe) {
-        // Put the original binary back if installing the staged file failed.
-        fs::rename(&backup, exe).map_err(|restore| {
-            format!("cannot replace binary: {e}; cannot restore backup: {restore}")
-        })?;
+        let _ = fs::remove_file(&backup);
         return Err(format!("cannot replace binary: {e}"));
     }
     Ok(())
@@ -625,24 +667,30 @@ fn archive_ext() -> &'static str {
     if cfg!(windows) { "zip" } else { "tar.gz" }
 }
 
-async fn build_client(data_dir: Option<PathBuf>) -> reqwest::Client {
+async fn build_client(data_dir: Option<PathBuf>) -> Result<reqwest::Client, String> {
     if let Some(dd) = data_dir {
         let db = dd.join("ferocast.db");
-        // Checking for an update must not create or migrate a database as a side
-        // effect when the server has never been started.
-        if db.exists()
-            && let Ok(storage) = crate::storage::Storage::new(&db).await
-            && let Some(raw) = storage.get_setting("settings").await
-            && let Ok(settings) = serde_json::from_str::<crate::models::AppSettings>(&raw)
-        {
-            return crate::http::client_with_timeout(&settings.proxy, Duration::from_secs(120));
+        // Read settings without creating or migrating the database. This also
+        // avoids running migrations from a second process while the server is
+        // running.
+        if db.exists() {
+            let db_for_read = db.clone();
+            if let Ok(Some(raw)) = tokio::task::spawn_blocking(move || {
+                crate::storage::read_saved_setting(&db_for_read, "settings")
+            })
+            .await
+                && let Ok(settings) = serde_json::from_str::<crate::models::AppSettings>(&raw)
+            {
+                return crate::http::client_with_timeout(&settings.proxy, Duration::from_secs(120))
+                    .map_err(|e| format!("cannot configure update HTTP client: {e}"));
+            }
         }
     }
     reqwest::Client::builder()
         .timeout(Duration::from_secs(120))
         .connect_timeout(Duration::from_secs(15))
         .build()
-        .unwrap_or_else(|_| reqwest::Client::new())
+        .map_err(|e| format!("cannot configure update HTTP client: {e}"))
 }
 
 #[cfg(test)]
@@ -1163,6 +1211,39 @@ mod tests {
         run_with_exe(&exe, &endpoint, None).await.unwrap();
         assert_eq!(fs::read(&exe).unwrap(), b"new binary");
         assert_eq!(fs::read(exe.with_extension("bak")).unwrap(), b"old binary");
+        server.abort();
+    }
+
+    #[cfg(not(windows))]
+    #[tokio::test]
+    async fn update_snapshots_the_database_before_replacing_the_binary() {
+        let (endpoint, server) = test_server().await;
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let db = data_dir.join("ferocast.db");
+        {
+            let storage = crate::storage::Storage::new(&db).await.unwrap();
+            storage
+                .set_setting("marker", "before-update")
+                .await
+                .unwrap();
+        }
+        let exe = dir.path().join("ferocast");
+        fs::write(&exe, b"old binary").unwrap();
+
+        run_with_exe(&exe, &endpoint, Some(data_dir.clone()))
+            .await
+            .unwrap();
+
+        let snapshot = data_dir.join(crate::backup::PRE_UPDATE_BACKUP_FILE);
+        let conn = rusqlite::Connection::open(&snapshot).unwrap();
+        let marker: String = conn
+            .query_row("SELECT value FROM settings WHERE key = 'marker'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(marker, "before-update");
         server.abort();
     }
 

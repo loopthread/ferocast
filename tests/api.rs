@@ -939,6 +939,46 @@ async fn settings() {
 }
 
 #[tokio::test]
+async fn settings_reject_startup_hazards() {
+    let app = app().await;
+    for body in [
+        r#"{"proxy":{"url":"not-a-url","mode":"all"}}"#,
+        r#"{"cache":{"read_ahead_mb":2048}}"#,
+        r#"{"https":{"enabled":true,"port":8090}}"#,
+        r#"{"https":{"enabled":true,"port":8091,"cert_path":"/missing.pem","key_path":"/missing.key"}}"#,
+    ] {
+        let res = app
+            .clone()
+            .oneshot(json_req(
+                "PUT",
+                "/api/v1/settings",
+                "test-admin-token",
+                body,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST, "body: {body}");
+    }
+}
+
+#[tokio::test]
+async fn ready_reports_database_health() {
+    let app = app().await;
+    let res = app
+        .oneshot(
+            Request::builder()
+                .uri("/ready")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = body_json(res).await;
+    assert_eq!(body["database"], "ok");
+}
+
+#[tokio::test]
 async fn upload() {
     let app = app().await;
     let body = "dummy";

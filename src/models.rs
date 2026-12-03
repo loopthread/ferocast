@@ -152,18 +152,51 @@ pub const MAX_TMDB_CACHE_HOURS: u64 = 8760;
 pub const MAX_READ_AHEAD_MB: i64 = 1024;
 
 fn validate_http_url(label: &str, value: &str) -> Result<(), String> {
+    validate_url(label, value, &["http", "https"])
+}
+
+/// Accepts HTTPS everywhere, plus HTTP for loopback hosts. Local proxies and
+/// tests never leave the machine, but API keys must not cross the network in
+/// plaintext.
+fn validate_https_url(label: &str, value: &str) -> Result<(), String> {
     let value = value.trim();
     if value.is_empty() {
         return Ok(());
     }
-    let parsed = url::Url::parse(value).map_err(|e| format!("{label} is not a valid URL: {e}"))?;
-    if !matches!(parsed.scheme(), "http" | "https") {
-        return Err(format!("{label} must use http or https"));
+    let parsed = parse_url(label, value)?;
+    if parsed.scheme() == "https" || (parsed.scheme() == "http" && is_loopback_host(&parsed)) {
+        return Ok(());
     }
+    Err(format!("{label} must use https"))
+}
+
+fn validate_url(label: &str, value: &str, schemes: &[&str]) -> Result<(), String> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Ok(());
+    }
+    let parsed = parse_url(label, value)?;
+    if !schemes.contains(&parsed.scheme()) {
+        return Err(format!("{label} must use {}", schemes.join(" or ")));
+    }
+    Ok(())
+}
+
+fn parse_url(label: &str, value: &str) -> Result<url::Url, String> {
+    let parsed = url::Url::parse(value).map_err(|e| format!("{label} is not a valid URL: {e}"))?;
     if parsed.host_str().is_none() {
         return Err(format!("{label} must include a host"));
     }
-    Ok(())
+    Ok(parsed)
+}
+
+pub(crate) fn is_loopback_host(url: &url::Url) -> bool {
+    match url.host() {
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        Some(url::Host::Domain(name)) => name.eq_ignore_ascii_case("localhost"),
+        None => false,
+    }
 }
 
 fn validate_proxy_url(value: &str) -> Result<(), String> {
@@ -256,7 +289,9 @@ impl AppSettings {
             ));
         }
         validate_proxy_url(&self.proxy.url)?;
-        validate_http_url("TMDB API URL", &self.tmdb.api_url)?;
+        // The API key is sent as a query parameter, so never allow a plaintext
+        // endpoint. Image URLs carry no credentials and may use http.
+        validate_https_url("TMDB API URL", &self.tmdb.api_url)?;
         validate_http_url("TMDB image URL", &self.tmdb.image_url)?;
         for (index, indexer) in self.torznab_urls.iter().enumerate() {
             validate_http_url(&format!("Torznab indexer {} URL", index + 1), &indexer.host)?;
@@ -298,6 +333,10 @@ impl AppSettings {
         self.cache.read_ahead_mb = self.cache.read_ahead_mb.clamp(0, MAX_READ_AHEAD_MB);
         self.cache.size_mb = self.cache.size_mb.max(0);
         self.tmdb.cache_hours = self.tmdb.cache_hours.min(MAX_TMDB_CACHE_HOURS);
+        if validate_https_url("TMDB API URL", &self.tmdb.api_url).is_err() {
+            tracing::warn!("ignoring non-HTTPS saved TMDB API URL");
+            self.tmdb.api_url.clear();
+        }
     }
 }
 
@@ -456,6 +495,22 @@ mod tmdb_cache_tests {
         assert!(settings.validate().is_err());
 
         let mut settings = AppSettings::default();
+        settings.tmdb.api_url = "http://api.themoviedb.org".into();
+        assert!(settings.validate().is_err());
+
+        let mut settings = AppSettings::default();
+        settings.tmdb.api_url = "https://api.themoviedb.org".into();
+        assert!(settings.validate().is_ok());
+
+        let mut settings = AppSettings::default();
+        settings.tmdb.api_url = "http://127.0.0.1:9000".into();
+        assert!(settings.validate().is_ok());
+
+        let mut settings = AppSettings::default();
+        settings.tmdb.api_url = "http://localhost:9000/3".into();
+        assert!(settings.validate().is_ok());
+
+        let mut settings = AppSettings::default();
         settings.https.enabled = true;
         settings.https.cert_path = "/does/not/exist.pem".into();
         settings.https.key_path = "/does/not/exist.key".into();
@@ -477,6 +532,17 @@ mod tmdb_cache_tests {
         assert!(!settings.https.enabled);
         assert_eq!(settings.cache.read_ahead_mb, MAX_READ_AHEAD_MB);
         assert_eq!(settings.cache.size_mb, 0);
+        assert!(settings.validate().is_ok());
+    }
+
+    #[test]
+    fn startup_repair_clears_non_https_tmdb_api_url() {
+        let mut settings = AppSettings::default();
+        settings.tmdb.api_url = "http://api.themoviedb.org".into();
+
+        settings.repair_for_startup();
+
+        assert!(settings.tmdb.api_url.is_empty());
         assert!(settings.validate().is_ok());
     }
 

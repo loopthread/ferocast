@@ -1,5 +1,5 @@
 use crate::models::MediaSearchResult;
-use crate::models::{AppSettings, TMDBConfig};
+use crate::models::{AppSettings, TMDBConfig, is_loopback_host};
 use crate::storage::Storage;
 
 pub const NO_API_KEY: &str = "TMDB API key not configured";
@@ -22,7 +22,7 @@ fn api_key(cfg: &TMDBConfig) -> String {
     }
 }
 
-fn base_url(cfg: &TMDBConfig) -> String {
+fn base_url(cfg: &TMDBConfig) -> Result<String, String> {
     let mut base = if cfg.api_url.is_empty() {
         "https://api.themoviedb.org".to_string()
     } else {
@@ -33,7 +33,14 @@ fn base_url(cfg: &TMDBConfig) -> String {
         base.truncate(base.len() - 2);
         base = base.trim_end_matches('/').to_string();
     }
-    base
+    // Settings validation already enforces this, but keep the key off plaintext
+    // connections even if a non-HTTPS value reaches this function directly.
+    let parsed =
+        url::Url::parse(&base).map_err(|e| format!("TMDB API URL is not a valid URL: {e}"))?;
+    if parsed.scheme() != "https" && !(parsed.scheme() == "http" && is_loopback_host(&parsed)) {
+        return Err("TMDB API URL must use https".into());
+    }
+    Ok(base)
 }
 
 fn image_base(cfg: &TMDBConfig) -> String {
@@ -62,7 +69,7 @@ async fn get_json(
     if key.is_empty() {
         return Err(NO_API_KEY.into());
     }
-    let base = base_url(cfg);
+    let base = base_url(cfg)?;
     let cache_key = format!("{base}{path}");
     let max_age = cfg.cache_hours.saturating_mul(3600) as i64;
     if max_age > 0

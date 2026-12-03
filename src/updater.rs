@@ -596,10 +596,16 @@ fn extract_binary(bytes: &[u8], ext: &str, bin_name: &str, out: &Path) -> Result
                 let file = archive
                     .by_index(i)
                     .map_err(|e| format!("zip read error: {e}"))?;
-                if Path::new(file.name()).file_name().and_then(|n| n.to_str()) == Some(bin_name)
+                let name = file
+                    .name()
+                    .map_err(|e| format!("zip entry name error: {e}"))?;
+                let is_binary = Path::new(name.as_ref())
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    == Some(bin_name)
                     && file.is_file()
-                    && !file.is_symlink()
-                {
+                    && !file.is_symlink();
+                if is_binary {
                     return write_extracted(file, out);
                 }
             }
@@ -866,7 +872,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("ferocast.exe");
         let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
-        let options: zip::write::FileOptions<'_, ()> = Default::default();
+        let options: zip::write::SimpleFileOptions = Default::default();
         archive
             .start_file("stage/not-ferocast.exe", options)
             .unwrap();
@@ -965,7 +971,7 @@ mod tests {
             archive
                 .start_file(
                     "stage/ferocast.exe",
-                    zip::write::FileOptions::<'_, ()>::default(),
+                    zip::write::SimpleFileOptions::default(),
                 )
                 .unwrap();
             archive.write_all(binary).unwrap();

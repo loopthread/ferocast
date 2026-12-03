@@ -2,11 +2,6 @@ name: Release dry run
 
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    # Validate the dry-run workflow itself whenever it changes. Normal pushes
-    # still rely on the manual workflow_dispatch trigger.
-    paths: [".github/workflows/release-dry-run.yml"]
 
 permissions:
   contents: read

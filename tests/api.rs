@@ -2,6 +2,7 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use ferocast::auth::hash_password;
 use ferocast::models::{AppSettings, TMDBConfig};
+use ferocast::openapi::API_VERSION;
 use ferocast::router;
 use ferocast::services::mock::MockTorrentService;
 use ferocast::state::AppState;
@@ -81,6 +82,7 @@ async fn health() {
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(body_json(res).await["api_version"], API_VERSION);
 }
 
 #[tokio::test]

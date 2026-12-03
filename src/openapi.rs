@@ -6,6 +6,12 @@ use utoipa::{
 use crate::handlers;
 use crate::models;
 
+/// Version of the HTTP API contract. This is independent of the application
+/// version in `Cargo.toml`: a `0.x` app release can ship API `1.x` unchanged.
+/// Bump the major here when making breaking API changes, and add the next
+/// `/api/vN` prefix with a deprecation window for the old one.
+pub const API_VERSION: &str = "1.0.0";
+
 #[derive(OpenApi)]
 #[openapi(
     paths(
@@ -122,7 +128,7 @@ use crate::models;
         (name = "torznab", description = "Indexer search"),
         (name = "mcp", description = "MCP endpoint"),
     ),
-    modifiers(&SecurityAddon)
+    modifiers(&SecurityAddon, &ApiVersionAddon)
 )]
 pub struct ApiDoc;
 
@@ -135,6 +141,15 @@ impl utoipa::Modify for SecurityAddon {
                 SecurityScheme::Http(HttpBuilder::new().scheme(HttpAuthScheme::Bearer).build()),
             );
         }
+    }
+}
+
+/// Keeps the generated document's `info.version` tied to [`API_VERSION`]
+/// instead of the crate version.
+struct ApiVersionAddon;
+impl utoipa::Modify for ApiVersionAddon {
+    fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
+        openapi.info.version = API_VERSION.to_string();
     }
 }
 
@@ -196,6 +211,11 @@ mod tests {
         "/api/v1/torznab/search",
         "/api/v1/torznab/test",
     ];
+
+    #[test]
+    fn spec_version_is_the_api_version() {
+        assert_eq!(ApiDoc::openapi().info.version, API_VERSION);
+    }
 
     #[test]
     fn generated_spec_covers_every_route() {

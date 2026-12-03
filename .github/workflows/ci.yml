@@ -132,11 +132,23 @@ jobs:
             echo "::error::oasdiff could not compare the specs."
             exit 1
           fi
-          if [ "$ALLOW_BREAKING" = "true" ]; then
-            echo "::warning::Breaking API changes allowed by the 'api-breaking' label."
+
+          base_version=$(jq -r '.info.version' "$RUNNER_TEMP/openapi.base.json")
+          revision_version=$(jq -r '.info.version' openapi.json)
+          base_major=${base_version%%.*}
+          revision_major=${revision_version%%.*}
+
+          if [[ "$base_major" =~ ^[0-9]+$ && "$revision_major" =~ ^[0-9]+$ && "$revision_major" -gt "$base_major" ]]; then
+            echo "Breaking API changes are covered by the API version bump ${base_version} -> ${revision_version}."
             exit 0
           fi
-          echo "::error::Breaking API changes detected. Add the 'api-breaking' label if this is intentional, or version the API."
+
+          if [ "$ALLOW_BREAKING" = "true" ]; then
+            echo "::warning::Breaking API changes allowed by the 'api-breaking' label (${base_version} -> ${revision_version})."
+            exit 0
+          fi
+
+          echo "::error::Breaking API changes require a major API_VERSION bump (${base_major}.x -> $((base_major + 1)).0) or the 'api-breaking' label."
           exit 1
 
   # The release workflow ships macOS and Windows binaries but CI used to test

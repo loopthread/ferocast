@@ -6,7 +6,7 @@
     "license": {
       "name": ""
     },
-    "version": "0.1.1"
+    "version": "1.0.0"
   },
   "paths": {
     "/api/v1/admin/backup": {
@@ -2310,9 +2310,13 @@
         "type": "object",
         "required": [
           "status",
-          "name"
+          "name",
+          "api_version"
         ],
         "properties": {
+          "api_version": {
+            "type": "string"
+          },
           "name": {
             "type": "string"
           },

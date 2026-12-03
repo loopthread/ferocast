@@ -4,6 +4,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use crate::openapi::API_VERSION;
 use crate::state::AppState;
 use utoipa::ToSchema;
 
@@ -32,6 +33,7 @@ fn uptime_secs() -> u64 {
 pub struct Health {
     pub status: &'static str,
     pub name: &'static str,
+    pub api_version: &'static str,
 }
 
 #[utoipa::path(get, path = "/health", responses((status = 200, body = Health)))]
@@ -39,6 +41,7 @@ pub async fn health(State(_state): State<AppState>) -> Json<Health> {
     Json(Health {
         status: "ok",
         name: "ferocast",
+        api_version: API_VERSION,
     })
 }
 
@@ -84,6 +87,7 @@ pub async fn echo() -> Json<serde_json::Value> {
     Json(serde_json::json!({
         "name": "ferocast",
         "version": env!("CARGO_PKG_VERSION"),
+        "api_version": API_VERSION,
         "uptime": uptime_secs()
     }))
 }

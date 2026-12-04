@@ -1,4 +1,10 @@
+<p align="center">
+  <img src="docs/ferocast-icon.svg" alt="Ferocast icon" width="128" height="128">
+</p>
+
 # Ferocast
+
+[![Loopthread activity](https://loopthread.dev/api/badge.svg)](https://loopthread.dev/)
 
 Ferocast is a self-hosted media library and BitTorrent streamer. Add torrents, organize movies and shows, and stream them in your browser from a single web interface.
 
@@ -54,14 +60,13 @@ The container runs as UID 10001 and keeps its data in `/data`. If you bind-mount
 Requirements:
 
 - Rust with support for the 2024 edition
-- Node.js `^22.22.2`, `^24.15.0`, or `>=26.0.0`
-- pnpm (the pinned version is declared in `web/package.json`)
+- Node.js `^22.22.2`, `^24.15.0`, or `>=26.0.0` (CI and the Docker build use Node 26)
+- pnpm (the pinned version is declared in `web/package.json`; Node 26 no longer bundles Corepack, so install it with `npm install -g pnpm@9.15.9` if needed)
 
 Build the frontend first. The Rust binary embeds `web/dist`, so this step is required before `cargo build`:
 
 ```bash
 cd web
-corepack enable
 pnpm install --frozen-lockfile
 pnpm build
 cd ..
@@ -136,9 +141,11 @@ Enable HTTPS in the Admin Console. If certificate and key paths are left blank, 
 
 - Interactive API docs: <http://localhost:8090/swagger-ui>
 - OpenAPI JSON: <http://localhost:8090/api-docs/openapi.json>
-- Health check: `GET /health`
+- Health check: `GET /health` (includes the server's `api_version`)
 - Readiness: `GET /ready`
 - MCP: admin-only JSON-RPC endpoint at `POST /mcp`
+
+The HTTP API is versioned independently from the server release. The committed [`openapi.json`](openapi.json) is the contract, and `GET /health` reports the API version clients should check.
 
 ## Security notes
 
@@ -149,4 +156,4 @@ Enable HTTPS in the Admin Console. If certificate and key paths are left blank, 
 
 ## Development
 
-Pull requests and pushes to `main` run the test suite in GitHub Actions. See [AGENTS.md](AGENTS.md) for build order, tests, release steps, architecture, and repository-specific gotchas.
+Pull requests and pushes to `main` run the test suite and OpenAPI contract checks in GitHub Actions. See [AGENTS.md](AGENTS.md) for build order, tests, release steps, architecture, and repository-specific gotchas.

@@ -14,7 +14,7 @@ Ferocast is a self-hosted media library and BitTorrent streamer: an Axum 0.8 Rus
 - Frontend tests: `cd web && pnpm test` (Vitest + happy-dom). Single file: `pnpm test src/views/Settings.test.ts`. `pnpm build` also type-checks with `vue-tsc`.
 - Node engines are `^22.22.2 || ^24.15.0 || >=26.0.0`; pnpm is pinned via `packageManager` in `web/package.json`. Node 26+ no longer bundles Corepack, so install pnpm with `npm install -g pnpm@9.15.9` if it is not already available.
 - The Rust toolchain is pinned in `rust-toolchain.toml` (currently 1.99.1, matching the Dockerfile's 1.99 series). Keep the two in step.
-- CI lives in `.github/workflows/ci.yml` and runs the same commands on pull requests and pushes to `main`; it builds `web/dist` first and passes it to the Rust jobs. Use `--locked` locally when you want to match CI exactly.
+- CI lives in `.github/workflows/ci.yml` and runs the same commands on pull requests and pushes to `main`; it builds `web/dist` first and passes it to the Rust jobs. The `openapi` job regenerates the spec, fails if `openapi.json` is stale, and blocks breaking contract changes. Use `--locked` locally when you want to match CI exactly.
 
 ## Run locally
 

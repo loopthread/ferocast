@@ -1,5 +1,5 @@
 # ---- Stage 1: build the web UI ----
-FROM node:24-alpine AS web
+FROM node:26-alpine AS web
 WORKDIR /app/web
 COPY web/package.json web/pnpm-lock.yaml ./
 RUN corepack enable && pnpm install --frozen-lockfile

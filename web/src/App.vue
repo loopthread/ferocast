@@ -24,7 +24,7 @@
         <span class="bg-gradient-to-r from-brand-400 to-brand-300 bg-clip-text text-transparent">ferocast</span>
       </div>
       <p class="text-xs text-slate-400 mb-4">{{ auth.isAdmin.value ? 'admin console' : 'media suite' }}</p>
-      <nav class="flex flex-col gap-1" @click="menuOpen = false">
+      <nav class="flex flex-col gap-1" aria-label="Main navigation" @click="menuOpen = false">
         <RouterLink v-for="l in navLinks" :key="l.to" :to="l.to"
           class="px-3 py-2 rounded-lg text-sm hover:bg-white/10 transition"
           active-class="bg-white/10 text-brand-300">

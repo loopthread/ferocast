@@ -1,0 +1,54 @@
+# Changelog
+
+All notable changes to Ferocast are documented here.
+
+## 0.2.0 (unreleased)
+
+### Added
+
+- Remove library items from the media grid or the details page, with a
+  confirmation that explains linked-torrent cleanup.
+- Edit library title, overview, and tags from the details page.
+- Show the signed-in account and role in the desktop sidebar and mobile header.
+- Admin controls for promoting/demoting users and resetting passwords.
+- Per-user playback progress, explicit watched/unwatched state, and Continue
+  Watching dismissal.
+- Player speed selection, Picture-in-Picture, fullscreen, keyboard shortcuts, and
+  remembered volume.
+- `CHANGELOG.md` and a manual smoke-test checklist.
+- `created_at` on library items and `saved_at` on torrents for real date sorting.
+
+### Changed
+
+- Playback progress is now scoped to each user instead of being shared by
+  everyone who can view a torrent.
+- Continue Watching uses the player-reported duration rather than file byte
+  length to decide when a file is finished.
+- The HTTP API contract is now `1.2.0`; all changes are additive within
+  `/api/v1`.
+- Admin user listings include each account's role.
+
+### Fixed
+
+- Finished or near-finished files no longer stay in Continue Watching forever.
+- Removing one user's progress no longer clears another user's progress for the
+  same torrent.
+- The default library sort now actually orders by date added.
+
+### Upgrade notes
+
+- Back up the database before upgrading.
+- Schema version 2 is applied automatically. Existing playback progress is
+  assigned to the torrent owner, or to the oldest administrator when no owner is
+  recorded. No manual migration is required.
+- The HTTP API remains on `/api/v1`; `GET /health` reports `1.2.0`.
+
+## 0.1.1
+
+- Stability and packaging release.
+- Added macOS release binaries and shared the update URL with the admin UI.
+- Finished moving updater messages to GitHub releases.
+
+## 0.1.0
+
+- Initial public release.

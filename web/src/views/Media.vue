@@ -4,8 +4,8 @@
       <h1 class="page-title !mb-0">Media Library</h1>
     </div>
     <div class="card mb-6 flex gap-2">
-      <input v-model="q" placeholder="search TMDB" class="flex-1 input" @keyup.enter="search" />
-      <select v-model="type" class="input select">
+      <input v-model="q" aria-label="Search TMDB" placeholder="search TMDB" class="flex-1 input" @keyup.enter="search" />
+      <select v-model="type" aria-label="Media type" class="input select">
         <option value="movie">Movie</option>
         <option value="tv">TV</option>
       </select>
@@ -27,12 +27,12 @@
     <div v-if="searched && !searching && !results.length && !searchError" class="help text-sm mb-8">No results.</div>
 
     <div class="flex gap-2 mb-4">
-      <input v-model="libQuery" placeholder="filter library" class="input" @input="debouncedLoad" />
-      <select v-model="libTag" class="input select" @change="loadLibrary">
+      <input v-model="libQuery" aria-label="Filter library" placeholder="filter library" class="input" @input="debouncedLoad" />
+      <select v-model="libTag" aria-label="Filter by tag" class="input select" @change="loadLibrary">
         <option value="">All tags</option>
         <option v-for="t in allTags" :key="t" :value="t">{{ t }}</option>
       </select>
-      <select v-model="libSort" class="input select" @change="loadLibrary">
+      <select v-model="libSort" aria-label="Sort library" class="input select" @change="loadLibrary">
         <option value="">Date added</option>
         <option value="title">Title</option>
         <option value="rating">Rating</option>

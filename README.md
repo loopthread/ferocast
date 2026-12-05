@@ -15,8 +15,9 @@ Ferocast is a self-hosted media library and BitTorrent streamer. Add torrents, o
 - Optional Torznab indexer search
 - TMDB metadata, posters, and discovery rows (trending, popular, upcoming, and more)
 - Browser streaming with seeking, HTTP range support, subtitles, and M3U playlists
-- Resume tracking and a "Continue watching" row
-- Per-user libraries and torrent ownership
+- Playback speed, Picture-in-Picture, fullscreen, keyboard controls, and remembered volume
+- Per-user progress, watched state, resume tracking, and a "Continue watching" row
+- Per-user libraries, torrent ownership, admin roles, and password resets
 - Disk or memory torrent cache, configurable size limit and read-ahead buffer
 - HTTP with an optional HTTPS listener, proxy support, database backup/restore, and self-update from GitHub releases
 
@@ -89,7 +90,8 @@ Then open <http://localhost:8090>. The first-run admin password is printed in th
 1. **Add a torrent** from the Torrents page using a magnet link, bare info hash, uploaded `.torrent` file, or `.torrent` URL.
 2. **Organize it** by creating a media item or importing one from TMDB, then linking the torrent to it.
 3. **Play it** from the media item or torrent detail page. External subtitle files next to the video are detected automatically.
-4. **Continue later** from the dashboard's continue-watching row.
+4. **Track it** with per-user progress, watched/unwatched controls, and the dashboard's Continue Watching row.
+5. **Clean up** from the media grid or details page; removing an item also removes torrents that only it used and that you own.
 
 Regular users may add magnet links, bare hashes, and `.torrent` URLs hosted by a configured Torznab indexer. Administrators can add any HTTP(S) torrent URL.
 
@@ -100,7 +102,7 @@ Open **Settings** for personal options. Administrators also get the **Admin Cons
 | Area | What it controls |
 | --- | --- |
 | Cache | Store torrent data on disk or in memory, cache size limit, and streaming read-ahead |
-| Accounts | Allow self-signup, create users, and remove users |
+| Accounts | Allow self-signup, create/remove users, change roles, and reset passwords |
 | Torznab | Indexer host URL, API key, and display name for torrent search |
 | TMDB | API key, API/image base URLs, and metadata cache lifetime |
 | Proxy | Proxy URL and mode: peers-only or all outbound requests |
@@ -137,6 +139,16 @@ Enable HTTPS in the Admin Console. If certificate and key paths are left blank, 
 - Updates are read from the project's GitHub releases, which include Linux, macOS, and Windows binaries. Standalone installs can run `ferocast --update-check` at any time; stop the server before running `ferocast --update`, which backs up the database to `ferocast.db.pre-update`, smoke-tests the downloaded binary, and replaces it after keeping a `.bak` copy (atomically on Unix; via a helper on Windows).
 - Docker users should pull or rebuild the image rather than self-updating inside the container.
 
+## Upgrading to 0.2
+
+Back up the database before upgrading. The 0.2 schema migration runs
+automatically on startup and moves playback progress to per-user rows. Existing
+progress is assigned to the torrent owner, or to the oldest administrator when
+the torrent has no owner. No manual migration is required.
+
+The HTTP API stays on `/api/v1`; 0.2 adds fields and endpoints without breaking
+existing clients. `GET /health` reports the API contract version (`1.2.0`).
+
 ## API and integrations
 
 - Interactive API docs: <http://localhost:8090/swagger-ui>
@@ -156,4 +168,4 @@ The HTTP API is versioned independently from the server release. The committed [
 
 ## Development
 
-Pull requests and pushes to `main` run the test suite and OpenAPI contract checks in GitHub Actions. See [AGENTS.md](AGENTS.md) for build order, tests, release steps, architecture, and repository-specific gotchas, and [docs/ROADMAP.md](docs/ROADMAP.md) for the 0.2 plan.
+Pull requests and pushes to `main` run the test suite and OpenAPI contract checks in GitHub Actions. See [AGENTS.md](AGENTS.md) for build order, tests, release steps, architecture, and repository-specific gotchas, [docs/ROADMAP.md](docs/ROADMAP.md) for the 0.2 plan, [docs/SMOKE_TESTS.md](docs/SMOKE_TESTS.md) for the manual release checklist, and [CHANGELOG.md](CHANGELOG.md) for release notes.

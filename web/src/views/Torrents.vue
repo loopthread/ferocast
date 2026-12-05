@@ -8,7 +8,7 @@
     </div>
 
     <div class="card mb-6 flex gap-2">
-      <input v-model="query" placeholder="search indexers" class="flex-1 input" @keyup.enter="runSearch" />
+      <input v-model="query" aria-label="Search indexers" placeholder="search indexers" class="flex-1 input" @keyup.enter="runSearch" />
       <button class="btn btn-primary" :disabled="searching" @click="runSearch">
         {{ searching ? "Searching…" : "Search" }}
       </button>
@@ -33,7 +33,7 @@
     <p v-if="notice" class="notice-ok mb-4">{{ notice }}</p>
 
     <div v-if="showAdd" class="card mb-6">
-      <input v-model="link" placeholder="magnet:, hash, or http(s) .torrent URL"
+      <input v-model="link" aria-label="Torrent link or URL" placeholder="magnet:, hash, or http(s) .torrent URL"
         class="w-full input mb-3" @keyup.enter="add" />
       <div class="flex gap-2">
         <button @click="add" :disabled="adding" class="btn btn-accent">Add</button>

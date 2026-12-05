@@ -1898,6 +1898,50 @@ mod tests {
         assert!(s.ping().await.is_ok());
     }
 
+    fn v1_progress_database(path: &std::path::Path) {
+        let conn = Connection::open(path).unwrap();
+        conn.execute_batch(
+            r#"
+            CREATE TABLE users (username TEXT PRIMARY KEY, password TEXT NOT NULL);
+            CREATE TABLE torrents (
+                hash TEXT PRIMARY KEY, link TEXT NOT NULL, title TEXT NOT NULL DEFAULT '',
+                owner TEXT
+            );
+            CREATE TABLE viewed (
+                hash TEXT NOT NULL, file_index INTEGER NOT NULL, time_code REAL NOT NULL,
+                PRIMARY KEY(hash, file_index)
+            );
+            INSERT INTO users(username, password) VALUES ('admin', 'hash'), ('bob', 'hash');
+            INSERT INTO torrents(hash, link, title, owner) VALUES
+                ('owned', 'magnet:?xt=urn:btih:owned', 'owned', 'bob'),
+                ('free', 'magnet:?xt=urn:btih:free', 'free', NULL);
+            INSERT INTO viewed(hash, file_index, time_code) VALUES
+                ('owned', 2, 33.0),
+                ('free', 1, 10.0);
+            PRAGMA user_version = 1;
+            "#,
+        )
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn playback_progress_moves_to_the_owner_or_admin() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("v1.db");
+        v1_progress_database(&db);
+
+        let s = Storage::new(&db).await.unwrap();
+        assert_eq!(
+            s.list_viewed("bob", "owned").await,
+            vec![(2, 33.0, 0.0, false)]
+        );
+        assert!(s.list_viewed("admin", "owned").await.is_empty());
+        assert_eq!(
+            s.list_viewed("admin", "free").await,
+            vec![(1, 10.0, 0.0, false)]
+        );
+    }
+
     #[tokio::test]
     async fn legacy_admin_is_promoted_and_migrations_are_idempotent() {
         let dir = tempfile::tempdir().unwrap();

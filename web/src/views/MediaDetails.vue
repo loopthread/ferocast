@@ -146,7 +146,7 @@
       </div>
       <div v-if="!(m.linked_torrents && m.linked_torrents.length)" class="help text-sm">No torrents linked.</div>
       <div class="mt-4">
-        <input v-model="link" placeholder="magnet:, hash, or URL" class="w-full input mb-3" />
+        <input v-model="link" aria-label="Torrent link" placeholder="magnet:, hash, or URL" class="w-full input mb-3" />
         <button @click="linkTorrent" :disabled="linking" class="btn btn-primary">
           {{ linking ? "Linking…" : "Link torrent" }}
         </button>

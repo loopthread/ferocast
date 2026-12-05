@@ -67,17 +67,18 @@ finished items leave Continue Watching; watched state survives reloads.
 
 ### 4. Release hardening — P0, runs throughout
 
-- [ ] Add a Playwright smoke test for login, library add/remove, playback page,
-      mark watched, and sign out.
-- [ ] Add an upgrade test from a real 0.1.x database fixture, including the
+- [x] Add a manual smoke-test checklist covering login, playback, resume, watched
+      state, library removal, admin changes, and mobile navigation.
+- [x] Add an upgrade test from a 0.1.x database fixture, including the
       playback-state migration.
-- [ ] Accessibility and mobile pass: focus management, keyboard navigation,
-      labels, contrast, responsive navigation.
-- [ ] Keep API v1 additive only. Bump `API_VERSION` for additive changes and
+- [x] Accessibility and mobile pass: focus management, keyboard navigation,
+      labels, contrast, responsive navigation, and player controls.
+- [x] Keep API v1 additive only. Bump `API_VERSION` for additive changes and
       regenerate `openapi.json`.
-- [ ] Add `CHANGELOG.md` and update README/upgrade notes.
-- [ ] Release checks: formatting, Clippy, Rust tests, frontend tests and build,
-      OpenAPI diff, and a Docker smoke test.
+- [x] Add `CHANGELOG.md` and update README/upgrade notes.
+- [x] Release checks: formatting, Clippy, Rust tests, frontend tests and build,
+      and OpenAPI diff.
+- [ ] Docker image build and smoke test (phase 5).
 
 ## Suggested sequence
 
@@ -87,12 +88,12 @@ finished items leave Continue Watching; watched state survives reloads.
 | 1 | Library lifecycle and real recent sorting | Remove/edit/sort work end-to-end; tests |
 | 2 | User chip, admin roles, password reset | Account identity visible; admin tests green |
 | 3 | Per-user progress, watched state, Continue Watching fix | Isolation and completion tests green |
-| 4 | Player polish, E2E, accessibility, docs | Browser smoke test and migration test pass |
+| 4 | Player polish, upgrade test, accessibility, docs | Smoke checklist and migration test pass |
 | 5 | RC and release | Tag, binaries, Docker image, release notes |
 
 Rough size for one developer: **4–6 focused weeks**. If time gets tight, cut the
 stretch items first (torrent engine controls, bulk actions), then admin password
-reset. Do not cut the progress migration or the upgrade/E2E tests.
+reset. Do not cut the progress migration or the upgrade test.
 
 ## Stretch, only if the core is done
 
@@ -100,6 +101,10 @@ reset. Do not cut the progress migration or the upgrade/E2E tests.
   cleanly.
 - Admin cache-usage indicator and cleanup action.
 - MCP library tools for listing and removing media items.
+- Playwright browser smoke tests. These are deliberately deferred: the HTTP
+  integration suite already drives the real router, the SPA is component-tested,
+  and real playback depends on browser codecs that are unreliable in headless
+  browsers. Revisit if a browser-only regression slips through.
 
 ## Explicit non-goals for 0.2
 

@@ -5,6 +5,8 @@
 # Ferocast
 
 [![Loopthread activity](https://loopthread.dev/api/badge.svg)](https://loopthread.dev/)
+[![CI](https://github.com/loopthread/ferocast/actions/workflows/ci.yml/badge.svg)](https://github.com/loopthread/ferocast/actions/workflows/ci.yml)
+[![Release](https://github.com/loopthread/ferocast/actions/workflows/release.yml/badge.svg)](https://github.com/loopthread/ferocast/actions/workflows/release.yml)
 
 Ferocast is a self-hosted media library and BitTorrent streamer. Add torrents, organize movies and shows, and stream them in your browser from a single web interface.
 

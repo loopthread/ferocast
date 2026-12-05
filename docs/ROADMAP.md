@@ -1,6 +1,6 @@
 # Roadmap to 0.2
 
-Status: in progress
+Status: release candidate (0.2.0 version prepared; tag not yet cut)
 
 ## Theme
 

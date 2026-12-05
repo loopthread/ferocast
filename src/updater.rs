@@ -707,6 +707,13 @@ mod tests {
     use std::io::{Cursor, Write};
     use tar::{Builder, EntryType};
 
+    /// A deterministic version newer than the crate being tested, so release
+    /// version bumps do not turn the update fixtures into "already current".
+    fn newer_version() -> String {
+        let version = semver::Version::parse(env!("CARGO_PKG_VERSION")).unwrap();
+        format!("{}.{}.0", version.major, version.minor + 1)
+    }
+
     fn test_manifest(latest: &str, target: &str, ext: &str, sha: &str, size: u64) -> Manifest {
         let name = format!("ferocast-{latest}-{target}.{ext}");
         serde_json::from_value(serde_json::json!({
@@ -980,7 +987,7 @@ mod tests {
             (tar_gz(&[("stage/ferocast", binary)]), "tar.gz")
         };
         let target = target_triple().unwrap();
-        let latest = "0.2.0";
+        let latest = newer_version();
         let name = format!("ferocast-{latest}-{target}.{ext}");
         let download_url = format!("http://{addr}{DOWNLOAD_PATH}");
         let api = serde_json::Value::Array(vec![api_release(
@@ -1202,8 +1209,8 @@ mod tests {
         let (endpoint, server) = test_server().await;
         let update = check(&endpoint, None).await.unwrap();
         assert!(update.available);
-        assert_eq!(update.latest, "0.2.0");
-        assert!(update.asset_name.unwrap().contains("0.2.0"));
+        assert_eq!(update.latest, newer_version());
+        assert!(update.asset_name.unwrap().contains(&newer_version()));
         server.abort();
     }
 

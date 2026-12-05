@@ -2,7 +2,8 @@
 FROM node:26-alpine AS web
 WORKDIR /app/web
 COPY web/package.json web/pnpm-lock.yaml ./
-RUN corepack enable && pnpm install --frozen-lockfile
+# Node 26 no longer bundles Corepack, so install the pinned pnpm directly.
+RUN npm install -g pnpm@9.15.9 && pnpm install --frozen-lockfile
 COPY web/ ./
 RUN pnpm build
 

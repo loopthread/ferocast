@@ -16,6 +16,7 @@ use utoipa::ToSchema;
 #[derive(Serialize, ToSchema)]
 pub struct UserView {
     pub username: String,
+    pub role: String,
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -36,7 +37,7 @@ pub async fn list(State(state): State<AppState>) -> Json<Vec<UserView>> {
     Json(
         users
             .into_iter()
-            .map(|(u, _, _)| UserView { username: u })
+            .map(|(username, _, role)| UserView { username, role })
             .collect(),
     )
 }
@@ -72,7 +73,13 @@ pub async fn add(
         .create_user(&username, &hash, "user")
         .await
         .map_err(ServiceError::Internal)?;
-    Ok((StatusCode::CREATED, Json(UserView { username })))
+    Ok((
+        StatusCode::CREATED,
+        Json(UserView {
+            username,
+            role: "user".into(),
+        }),
+    ))
 }
 
 /// Usernames that can't be registered. "local" was the owner of library items
@@ -159,6 +166,116 @@ pub async fn remove(
         state.torrents.set_owner(&h, None).await;
     }
     // A new account with this name must not match cached results for the old password.
+    crate::auth::clear_basic_cache(&username);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateUserReq {
+    pub role: String,
+}
+
+#[utoipa::path(
+    patch,
+    path = "/api/v1/auth/users/{username}",
+    params(("username" = String, Path)),
+    request_body = UpdateUserReq,
+    responses(
+        (status = 200, body = UserView),
+        (status = 400, description = "Invalid role"),
+        (status = 403, description = "Forbidden"),
+        (status = 404, description = "Not found")
+    ),
+    security(("bearerAuth" = []))
+)]
+pub async fn update(
+    State(state): State<AppState>,
+    Path(username): Path<String>,
+    Json(req): Json<UpdateUserReq>,
+) -> Result<Json<UserView>, ServiceError> {
+    if req.role != "admin" && req.role != "user" {
+        return Err(ServiceError::Invalid(
+            "role must be \"admin\" or \"user\"".into(),
+        ));
+    }
+    let Some((_, _, current_role)) = state.storage.get_user(&username).await else {
+        return Err(ServiceError::NotFound);
+    };
+    if current_role == "admin" && req.role == "user" {
+        let admins = state
+            .storage
+            .list_users()
+            .await
+            .into_iter()
+            .filter(|(_, _, role)| role == "admin")
+            .count();
+        if admins <= 1 {
+            return Err(ServiceError::Forbidden(
+                "cannot remove the last admin".into(),
+            ));
+        }
+    }
+    if !state
+        .storage
+        .set_user_role(&username, &req.role)
+        .await
+        .map_err(ServiceError::Internal)?
+    {
+        return Err(ServiceError::NotFound);
+    }
+    Ok(Json(UserView {
+        username,
+        role: req.role,
+    }))
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ResetPasswordReq {
+    pub password: String,
+}
+
+#[utoipa::path(
+    put,
+    path = "/api/v1/auth/users/{username}/password",
+    params(("username" = String, Path)),
+    request_body = ResetPasswordReq,
+    responses(
+        (status = 204, description = "Password reset"),
+        (status = 400, description = "Invalid password"),
+        (status = 404, description = "Not found")
+    ),
+    security(("bearerAuth" = []))
+)]
+pub async fn reset_password(
+    State(state): State<AppState>,
+    Path(username): Path<String>,
+    Json(req): Json<ResetPasswordReq>,
+) -> Result<StatusCode, ServiceError> {
+    if req.password.is_empty() {
+        return Err(ServiceError::Invalid("password is required".into()));
+    }
+    if state.storage.get_user(&username).await.is_none() {
+        return Err(ServiceError::NotFound);
+    }
+    let hash = hash_password_blocking(&req.password)
+        .await
+        .map_err(ServiceError::Internal)?;
+    if !state
+        .storage
+        .set_user_password(&username, &hash)
+        .await
+        .map_err(ServiceError::Internal)?
+    {
+        return Err(ServiceError::NotFound);
+    }
+    // A reset means the old password must stop working everywhere.
+    state
+        .storage
+        .delete_all_sessions(&username)
+        .await
+        .map_err(ServiceError::Internal)?;
     crate::auth::clear_basic_cache(&username);
     Ok(StatusCode::NO_CONTENT)
 }

@@ -110,6 +110,7 @@ impl TorrentService for MockTorrentService {
             download_speed_mbps: 0.0,
             upload_speed_mbps: 0.0,
             state: "live".into(),
+            saved_at: 0,
         };
         self.torrents
             .lock()
@@ -157,6 +158,7 @@ impl TorrentService for MockTorrentService {
             download_speed_mbps: 0.0,
             upload_speed_mbps: 0.0,
             state: "live".into(),
+            saved_at: 0,
         };
         self.torrents
             .lock()

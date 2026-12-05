@@ -57,7 +57,11 @@ pub fn build(state: AppState) -> Router {
         )
         .route(
             "/api/v1/auth/users/{username}",
-            delete(handlers::auth::remove),
+            delete(handlers::auth::remove).patch(handlers::auth::update),
+        )
+        .route(
+            "/api/v1/auth/users/{username}/password",
+            put(handlers::auth::reset_password),
         )
         .route(
             "/api/v1/auth/password",

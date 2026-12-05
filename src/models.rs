@@ -34,6 +34,9 @@ pub struct TorrentInfo {
     pub upload_speed_mbps: f64,
     #[serde(default)]
     pub state: String,
+    /// Unix timestamp when the torrent was first added.
+    #[serde(default)]
+    pub saved_at: i64,
 }
 
 #[derive(ToSchema, Debug, Clone, Serialize, Deserialize)]
@@ -97,6 +100,9 @@ pub struct MediaItem {
     pub year: String,
     pub rating: f64,
     pub tags: String,
+    /// Unix timestamp when the item was added to the library.
+    #[serde(default)]
+    pub created_at: i64,
     pub linked_torrents: Vec<TorrentInfo>,
 }
 

@@ -10,7 +10,7 @@ use crate::models;
 /// version in `Cargo.toml`: a `0.x` app release can ship API `1.x` unchanged.
 /// Bump the major here when making breaking API changes, and add the next
 /// `/api/vN` prefix with a deprecation window for the old one.
-pub const API_VERSION: &str = "1.0.0";
+pub const API_VERSION: &str = "1.1.0";
 
 #[derive(OpenApi)]
 #[openapi(
@@ -26,6 +26,8 @@ pub const API_VERSION: &str = "1.0.0";
         handlers::auth::list,
         handlers::auth::add,
         handlers::auth::remove,
+        handlers::auth::update,
+        handlers::auth::reset_password,
         handlers::auth::change_password,
         handlers::auth::sessions,
         handlers::auth::revoke_sessions,
@@ -96,6 +98,8 @@ pub const API_VERSION: &str = "1.0.0";
         models::ByteRange,
         handlers::auth::UserView,
         handlers::auth::UserReq,
+        handlers::auth::UpdateUserReq,
+        handlers::auth::ResetPasswordReq,
         handlers::auth::PasswordReq,
         handlers::auth::AuthOptions,
         handlers::auth::SignupReq,
@@ -169,6 +173,7 @@ mod tests {
         "/api/v1/auth/logout",
         "/api/v1/auth/users",
         "/api/v1/auth/users/{username}",
+        "/api/v1/auth/users/{username}/password",
         "/api/v1/auth/password",
         "/api/v1/auth/sessions",
         "/api/v1/auth/sessions/revoke",

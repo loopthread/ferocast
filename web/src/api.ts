@@ -65,6 +65,7 @@ export type Torrent = {
   size: number;
   downloaded: number;
   owner?: string | null;
+  saved_at?: number;
   files: { id: number; path: string; length: number; downloaded: number }[];
 };
 

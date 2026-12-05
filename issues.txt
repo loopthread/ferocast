@@ -1,0 +1,5 @@
+- I would like the navbar in the webui to show the currently signed in user so they can quickly identify the account they are using.
+
+- There is currently no way to remove an item from the media library from the webui, i think there should be a button on the card in the media library. Also the 'In Library' span in the details page could be a button that switches to a remove button when hovered.
+
+-

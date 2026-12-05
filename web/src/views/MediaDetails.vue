@@ -24,11 +24,57 @@
             <button v-if="!inLibrary" @click="addToLibrary" :disabled="adding" class="btn btn-primary">
               {{ adding ? "Adding…" : "Add to library" }}
             </button>
-            <span v-else class="px-4 py-2 rounded-lg bg-emerald-500/20 text-emerald-300 text-sm">In library</span>
+            <button
+              v-else
+              type="button"
+              class="group px-4 py-2 rounded-lg bg-emerald-500/20 text-emerald-300 text-sm hover:bg-red-500/20 hover:text-red-300 transition disabled:opacity-50"
+              :disabled="removing"
+              aria-label="Remove from library"
+              @click="removeFromLibrary"
+            >
+              <span class="group-hover:hidden">{{ removing ? "Removing…" : "In library" }}</span>
+              <span class="hidden group-hover:inline">{{ removing ? "Removing…" : "Remove from library" }}</span>
+            </button>
           </div>
           <p v-if="addError" class="notice-error mt-3">{{ addError }}</p>
+          <p v-if="removeError" class="notice-error mt-3">{{ removeError }}</p>
         </div>
       </div>
+    </div>
+
+    <div v-if="inLibrary && m" class="card">
+      <div class="flex items-center justify-between gap-3 mb-3">
+        <h2 class="section-title !mb-0">Library details</h2>
+        <button v-if="!editing" type="button" @click="startEditing" class="btn btn-secondary btn-sm">Edit</button>
+      </div>
+      <div v-if="editing" class="space-y-3">
+        <div>
+          <label class="field-label" for="edit-title">Title</label>
+          <input id="edit-title" v-model="editTitle" class="w-full input mt-1" />
+        </div>
+        <div>
+          <label class="field-label" for="edit-overview">Overview</label>
+          <textarea id="edit-overview" v-model="editOverview" rows="4" class="w-full input mt-1"></textarea>
+        </div>
+        <div>
+          <label class="field-label" for="edit-tags">Tags</label>
+          <input id="edit-tags" v-model="editTags" placeholder="comma-separated" class="w-full input mt-1" />
+        </div>
+        <div class="flex gap-2">
+          <button type="button" @click="saveDetails" :disabled="savingDetails" class="btn btn-primary">
+            {{ savingDetails ? "Saving…" : "Save details" }}
+          </button>
+          <button type="button" @click="cancelEditing" class="btn btn-secondary">Cancel</button>
+        </div>
+        <p v-if="detailsError" class="notice-error">{{ detailsError }}</p>
+      </div>
+      <div v-else>
+        <div v-if="tagList(m).length" class="flex flex-wrap gap-1">
+          <span v-for="t in tagList(m)" :key="t" class="chip">{{ t }}</span>
+        </div>
+        <p v-else class="help">No tags yet.</p>
+      </div>
+      <p v-if="detailsMsg" class="notice-ok mt-2">{{ detailsMsg }}</p>
     </div>
 
     <div v-if="d.trailer_key" class="card">
@@ -104,13 +150,6 @@
         <p v-if="linkMsg" class="notice-ok mt-2">{{ linkMsg }}</p>
         <p v-if="linkError" class="notice-error mt-2">{{ linkError }}</p>
       </div>
-      <div class="mt-4">
-        <label class="field-label">Tags</label>
-        <input v-model="tagInput" class="w-full input mt-1" />
-        <button @click="saveTags" class="mt-2 btn btn-primary btn-sm">Save tags</button>
-        <p v-if="tagMsg" class="notice-ok mt-2">{{ tagMsg }}</p>
-        <p v-if="tagError" class="notice-error mt-2">{{ tagError }}</p>
-      </div>
     </div>
 
     <div v-if="inLibrary && m" class="card">
@@ -153,13 +192,14 @@
 
 <script setup lang="ts">
 import { computed, ref, watch, type Ref } from "vue";
-import { useRoute } from "vue-router";
+import { useRoute, useRouter } from "vue-router";
 import { api } from "@/api";
 import HorizontalRow from "@/components/HorizontalRow.vue";
 import PlayerModal from "@/components/PlayerModal.vue";
 import { fileName, formatBytes, formatTimecode, isVideo, percent, streamPath, type PlaylistFile } from "@/lib/media";
 
 const route = useRoute();
+const router = useRouter();
 const d = ref<any>(null);
 const m = ref<any>(null);
 const inLibrary = ref(false);
@@ -168,9 +208,15 @@ const linkMsg = ref("");
 const linkError = ref("");
 const linking = ref(false);
 const linkingResult = ref("");
-const tagInput = ref("");
-const tagMsg = ref("");
-const tagError = ref("");
+const editing = ref(false);
+const editTitle = ref("");
+const editOverview = ref("");
+const editTags = ref("");
+const savingDetails = ref(false);
+const detailsMsg = ref("");
+const detailsError = ref("");
+const removing = ref(false);
+const removeError = ref("");
 const searchQuery = ref("");
 const expanded = ref<Set<string>>(new Set());
 const playing = ref<{ hash: string; id: number; path: string } | null>(null);
@@ -237,9 +283,15 @@ async function load() {
   linkError.value = "";
   linking.value = false;
   linkingResult.value = "";
-  tagInput.value = "";
-  tagMsg.value = "";
-  tagError.value = "";
+  editing.value = false;
+  editTitle.value = "";
+  editOverview.value = "";
+  editTags.value = "";
+  savingDetails.value = false;
+  detailsMsg.value = "";
+  detailsError.value = "";
+  removing.value = false;
+  removeError.value = "";
   addError.value = "";
   searchResults.value = [];
   searched.value = false;
@@ -258,7 +310,6 @@ async function load() {
       id = String(item.tmdb_id);
       m.value = item;
       inLibrary.value = true;
-      tagInput.value = item.tags || "";
     }
     try {
       d.value = await api(`/api/v1/tmdb/details?query=${id}&media_type=${type}`);
@@ -274,7 +325,6 @@ async function load() {
       if (existing) {
         inLibrary.value = true;
         m.value = existing;
-        tagInput.value = existing.tags || "";
       }
     }
     trailerOpen.value = !inLibrary.value;
@@ -353,7 +403,6 @@ async function addToLibrary() {
     });
     inLibrary.value = true;
     m.value = res;
-    tagInput.value = res.tags || "";
   } catch (e: any) {
     addError.value = e.message || "Failed to add to library";
   } finally {
@@ -482,17 +531,82 @@ async function unlink(hash: string) {
   }
 }
 
-async function saveTags() {
+function tagList(item: any): string[] {
+  return (item?.tags || "")
+    .split(",")
+    .map((t: string) => t.trim())
+    .filter(Boolean);
+}
+
+function startEditing() {
   if (!m.value) return;
-  tagError.value = "";
+  editTitle.value = m.value.title || d.value?.title || "";
+  editOverview.value = m.value.overview || d.value?.overview || "";
+  editTags.value = m.value.tags || "";
+  detailsError.value = "";
+  detailsMsg.value = "";
+  editing.value = true;
+}
+
+function cancelEditing() {
+  editing.value = false;
+  detailsError.value = "";
+}
+
+async function saveDetails() {
+  if (!m.value || savingDetails.value) return;
+  if (!editTitle.value.trim()) {
+    detailsError.value = "Title is required.";
+    return;
+  }
+  savingDetails.value = true;
+  detailsError.value = "";
   try {
-    m.value = await api(`/api/v1/media/${m.value.id}`, {
+    const saved = await api(`/api/v1/media/${m.value.id}`, {
       method: "PUT",
-      body: JSON.stringify({ tags: tagInput.value }),
+      body: JSON.stringify({
+        title: editTitle.value.trim(),
+        overview: editOverview.value,
+        tags: editTags.value,
+      }),
     });
-    flash(tagMsg, "Saved");
+    m.value = saved;
+    if (d.value) {
+      d.value.title = saved.title;
+      d.value.overview = saved.overview;
+    }
+    editing.value = false;
+    flash(detailsMsg, "Saved");
   } catch (e: any) {
-    tagError.value = e.message || "Failed to save tags";
+    detailsError.value = e.message || "Failed to save details";
+  } finally {
+    savingDetails.value = false;
+  }
+}
+
+async function removeFromLibrary() {
+  if (!m.value || removing.value) return;
+  const title = m.value.title || d.value?.title || "this item";
+  if (
+    !confirm(
+      `Remove "${title}" from your library? Linked torrents that you own and that only this item uses will be deleted with their cached data.`,
+    )
+  )
+    return;
+  removing.value = true;
+  removeError.value = "";
+  try {
+    await api(`/api/v1/media/${m.value.id}`, { method: "DELETE" });
+    m.value = null;
+    inLibrary.value = false;
+    editing.value = false;
+    if (typeof route.params.type !== "string" && d.value) {
+      await router.replace(`/media/tmdb/${d.value.media_type}/${d.value.id}`);
+    }
+  } catch (e: any) {
+    removeError.value = e.message || "Failed to remove from library";
+  } finally {
+    removing.value = false;
   }
 }
 </script>

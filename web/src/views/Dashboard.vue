@@ -67,9 +67,11 @@ import { formatBytes } from "@/lib/media";
 
 const torrents = ref<Torrent[]>([]);
 const torrentsError = ref("");
-// The API doesn't report when a torrent was added, so list them by title.
+// Newest first; fall back to title for legacy rows without a saved_at value.
 const shownTorrents = computed(() =>
-  [...torrents.value].sort((a, b) => a.title.localeCompare(b.title)).slice(0, 8),
+  [...torrents.value]
+    .sort((a, b) => (b.saved_at ?? 0) - (a.saved_at ?? 0) || a.title.localeCompare(b.title))
+    .slice(0, 8),
 );
 const continueWatching = ref<any[]>([]);
 const continueError = ref("");

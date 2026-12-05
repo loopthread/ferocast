@@ -19,6 +19,48 @@ function deferredResponse() {
 
 afterEach(() => vi.unstubAllGlobals());
 
+describe("Admin user roles", () => {
+  it("updates a user's role", async () => {
+    const users = [
+      { username: "admin", role: "admin" },
+      { username: "bob", role: "user" },
+    ];
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === "/api/v1/settings" && !init?.method) {
+        return json({
+          allow_signup: false,
+          cache: { use_disk: true, size_mb: 0 },
+          proxy: { url: "", mode: "peers" },
+          https: { enabled: false },
+          torznab_urls: [],
+        });
+      }
+      if (url === "/api/v1/auth/users" && !init?.method) return json(users);
+      if (url === "/api/v1/auth/users/bob" && init?.method === "PATCH") {
+        return json({ username: "bob", role: "admin" });
+      }
+      if (url === "/echo") return json({ version: "1.0.0", uptime: 5 });
+      return json({});
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const w = mount(Admin);
+    await flushPromises();
+
+    await w.findAll("button").find((b) => b.text() === "Users")!.trigger("click");
+    await w.find('[aria-label="Role for bob"]').setValue("admin");
+    await flushPromises();
+
+    const update = fetchMock.mock.calls.find(
+      ([url, init]) =>
+        url === "/api/v1/auth/users/bob" && (init as RequestInit | undefined)?.method === "PATCH",
+    );
+    expect(update).toBeDefined();
+    expect(JSON.parse((update![1] as RequestInit).body as string)).toEqual({ role: "admin" });
+    expect(w.text()).toContain("bob is now an admin");
+    w.unmount();
+  });
+});
+
 describe("Admin settings saves", () => {
   it("refuses a cleared limit instead of saving it as no limit", async () => {
     const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {

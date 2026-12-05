@@ -1,6 +1,6 @@
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use ferocast::auth::hash_password;
+use ferocast::auth::{hash_password, verify_password};
 use ferocast::models::{AppSettings, TMDBConfig};
 use ferocast::openapi::API_VERSION;
 use ferocast::router;
@@ -674,6 +674,110 @@ async fn admin_endpoints_require_admin() {
         .unwrap()
         .to_bytes();
     assert!(bytes.starts_with(b"SQLite format 3"));
+}
+
+#[tokio::test]
+async fn admins_can_change_roles_and_reset_passwords() {
+    let (app, storage) = app_with(AppSettings::default()).await;
+    storage
+        .create_user("bob", &hash_password("old-pw").unwrap(), "user")
+        .await
+        .unwrap();
+    storage.create_session("bob-token", "bob", 0).await.unwrap();
+
+    let res = app
+        .clone()
+        .oneshot(get_req("/api/v1/auth/users", "test-admin-token"))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let listed = body_json(res).await;
+    assert!(
+        listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|u| { u["username"] == "bob" && u["role"] == "user" })
+    );
+
+    // A regular user cannot manage other accounts.
+    let res = app
+        .clone()
+        .oneshot(json_req(
+            "PATCH",
+            "/api/v1/auth/users/bob",
+            "bob-token",
+            r#"{"role":"admin"}"#,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+
+    let res = app
+        .clone()
+        .oneshot(json_req(
+            "PATCH",
+            "/api/v1/auth/users/bob",
+            "test-admin-token",
+            r#"{"role":"admin"}"#,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(body_json(res).await["role"], "admin");
+    assert_eq!(storage.get_user("bob").await.unwrap().2, "admin");
+
+    let res = app
+        .clone()
+        .oneshot(json_req(
+            "PATCH",
+            "/api/v1/auth/users/bob",
+            "test-admin-token",
+            r#"{"role":"owner"}"#,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
+    // With bob demoted again, admin is the only administrator and cannot be demoted.
+    let res = app
+        .clone()
+        .oneshot(json_req(
+            "PATCH",
+            "/api/v1/auth/users/bob",
+            "test-admin-token",
+            r#"{"role":"user"}"#,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let res = app
+        .clone()
+        .oneshot(json_req(
+            "PATCH",
+            "/api/v1/auth/users/admin",
+            "test-admin-token",
+            r#"{"role":"user"}"#,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+
+    let res = app
+        .clone()
+        .oneshot(json_req(
+            "PUT",
+            "/api/v1/auth/users/bob/password",
+            "test-admin-token",
+            r#"{"password":"new-pw"}"#,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    assert!(storage.session_user("bob-token").await.is_none());
+    let hash = storage.get_user("bob").await.unwrap().1;
+    assert!(verify_password(&hash, "new-pw"));
+    assert!(!verify_password(&hash, "old-pw"));
 }
 
 fn multipart_file(bytes: &[u8]) -> (String, Vec<u8>) {
@@ -1404,6 +1508,7 @@ async fn legacy_local_library_is_removed() {
         year: String::new(),
         rating: 0.0,
         tags: String::new(),
+        created_at: 0,
     };
     storage.create_media(&item("old", "local")).await.unwrap();
     storage.create_media(&item("mine", "riley")).await.unwrap();
@@ -1890,6 +1995,7 @@ async fn delete_user_keeps_torrents_linked_by_others() {
                     cache_dir: String::new(),
                     owner: Some("carol".into()),
                     allow_trackers: true,
+                    saved_at: 0,
                 },
             )
             .await
@@ -1908,6 +2014,7 @@ async fn delete_user_keeps_torrents_linked_by_others() {
             year: String::new(),
             rating: 0.0,
             tags: String::new(),
+            created_at: 0,
         })
         .await
         .unwrap();
@@ -2050,6 +2157,7 @@ async fn per_link_access_rules() {
                 cache_dir: String::new(),
                 owner: Some("carol".into()),
                 allow_trackers: true,
+                saved_at: 0,
             },
         )
         .await
@@ -2089,6 +2197,7 @@ async fn per_link_access_rules() {
             year: String::new(),
             rating: 0.0,
             tags: String::new(),
+            created_at: 0,
         })
         .await
         .unwrap();
@@ -2515,6 +2624,7 @@ async fn noop_unlink_returns_not_found_without_corrupting_refcounts() {
                 year: String::new(),
                 rating: 0.0,
                 tags: String::new(),
+                created_at: 0,
             })
             .await
             .unwrap();
@@ -2532,6 +2642,7 @@ async fn noop_unlink_returns_not_found_without_corrupting_refcounts() {
                 cache_dir: String::new(),
                 owner: None,
                 allow_trackers: true,
+                saved_at: 0,
             },
         )
         .await
@@ -2579,6 +2690,7 @@ async fn concurrent_link_and_remove_leave_consistent_state() {
             year: String::new(),
             rating: 0.0,
             tags: String::new(),
+            created_at: 0,
         })
         .await
         .unwrap();
@@ -2607,6 +2719,7 @@ async fn concurrent_link_and_remove_leave_consistent_state() {
                 cache_dir: String::new(),
                 owner: Some("racebob".into()),
                 allow_trackers: true,
+                saved_at: 0,
             },
         )
         .await

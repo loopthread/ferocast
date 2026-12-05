@@ -5,9 +5,15 @@
         <img src="/favicon.svg" alt="" class="h-7 w-7" />
         <span class="bg-gradient-to-r from-brand-400 to-brand-300 bg-clip-text text-transparent">ferocast</span>
       </div>
-      <button @click="menuOpen = !menuOpen" :aria-expanded="menuOpen" aria-controls="app-nav" class="btn btn-secondary btn-sm">
-        {{ menuOpen ? "Close" : "Menu" }}
-      </button>
+      <div class="flex items-center gap-2 min-w-0">
+        <span class="h-7 w-7 shrink-0 rounded-full bg-brand-500/20 text-brand-200 text-xs font-semibold flex items-center justify-center" aria-hidden="true">
+          {{ userInitial }}
+        </span>
+        <span class="truncate text-sm max-w-24">{{ auth.username.value }}</span>
+        <button @click="menuOpen = !menuOpen" :aria-expanded="menuOpen" aria-controls="app-nav" class="btn btn-secondary btn-sm">
+          {{ menuOpen ? "Close" : "Menu" }}
+        </button>
+      </div>
     </header>
     <div v-if="menuOpen" class="fixed inset-0 bg-black/60 z-30 md:hidden" @click="menuOpen = false" />
     <aside id="app-nav"
@@ -25,7 +31,18 @@
           {{ l.label }}
         </RouterLink>
       </nav>
-      <button @click="logout" class="mt-auto text-xs text-slate-500 hover:text-white">sign out</button>
+      <div class="mt-auto pt-4 border-t border-white/10">
+        <div class="flex items-center gap-2 mb-3 min-w-0">
+          <span class="h-8 w-8 shrink-0 rounded-full bg-brand-500/20 text-brand-200 text-xs font-semibold flex items-center justify-center" aria-hidden="true">
+            {{ userInitial }}
+          </span>
+          <div class="min-w-0">
+            <div class="text-sm font-medium truncate">{{ auth.username.value }}</div>
+            <div class="help truncate">{{ roleLabel }}</div>
+          </div>
+        </div>
+        <button @click="logout" class="text-xs text-slate-500 hover:text-white">sign out</button>
+      </div>
     </aside>
     <main class="flex-1 min-w-0 p-6 overflow-auto md:h-full">
       <RouterView />
@@ -54,6 +71,8 @@ const userLinks = [
 const navLinks = computed(() =>
   auth.isAdmin.value ? [...userLinks, { to: "/admin", label: "Admin" }] : userLinks,
 );
+const userInitial = computed(() => (auth.username.value.charAt(0) || "?").toUpperCase());
+const roleLabel = computed(() => (auth.isAdmin.value ? "administrator" : "member"));
 
 watch(() => route.fullPath, () => (menuOpen.value = false));
 

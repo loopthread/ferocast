@@ -42,9 +42,26 @@
 
       <h2 class="section-title pt-2">Accounts</h2>
       <ul class="divide-y divide-white/5">
-        <li v-for="u in users" :key="u.username" class="py-2 flex justify-between">
-          <span>{{ u.username }}</span>
-          <button @click="removeUser(u.username)" class="btn btn-danger btn-sm">Remove</button>
+        <li v-for="u in users" :key="u.username" class="py-2 flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-2 min-w-0">
+            <span class="truncate">{{ u.username }}</span>
+            <span class="chip text-[10px]" :class="u.role === 'admin' ? 'text-brand-200' : ''">
+              {{ u.role === "admin" ? "admin" : "user" }}
+            </span>
+          </div>
+          <div class="flex items-center gap-2">
+            <select
+              :value="u.role"
+              :aria-label="`Role for ${u.username}`"
+              class="input select !py-1 !text-xs"
+              @change="onRoleChange(u, $event)"
+            >
+              <option value="user">user</option>
+              <option value="admin">admin</option>
+            </select>
+            <button @click="resetPassword(u.username)" class="btn btn-secondary btn-sm">Reset password</button>
+            <button @click="removeUser(u.username)" class="btn btn-danger btn-sm">Remove</button>
+          </div>
         </li>
       </ul>
       <form class="flex flex-wrap gap-2" @submit.prevent="addUser">
@@ -406,6 +423,43 @@ async function addUser() {
     notify("users", `Added ${username}`, true);
   } catch (e: any) {
     notify("users", e.message || "Failed to add user", false);
+  }
+}
+
+async function onRoleChange(user: any, event: Event) {
+  const role = (event.target as HTMLSelectElement).value;
+  clearNotice("users");
+  try {
+    const updated = await api(`/api/v1/auth/users/${encodeURIComponent(user.username)}`, {
+      method: "PATCH",
+      body: JSON.stringify({ role }),
+    });
+    users.value = users.value.map((u: any) => (u.username === updated.username ? updated : u));
+    notify("users", `${user.username} is now ${role === "admin" ? "an admin" : "a user"}`, true);
+  } catch (e: any) {
+    notify("users", e.message || "Failed to change role", false);
+    // Re-read the list so the select reflects the server's real state.
+    users.value = await api("/api/v1/auth/users");
+  }
+}
+
+async function resetPassword(username: string) {
+  clearNotice("users");
+  const password = prompt(`New password for ${username}`);
+  if (password === null) return;
+  if (!password) {
+    notify("users", "Password cannot be empty.", false);
+    return;
+  }
+  if (!confirm(`Reset ${username}'s password? Their active sessions will be signed out.`)) return;
+  try {
+    await api(`/api/v1/auth/users/${encodeURIComponent(username)}/password`, {
+      method: "PUT",
+      body: JSON.stringify({ password }),
+    });
+    notify("users", `Password reset for ${username}`, true);
+  } catch (e: any) {
+    notify("users", e.message || "Failed to reset password", false);
   }
 }
 

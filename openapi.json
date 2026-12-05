@@ -6,7 +6,7 @@
     "license": {
       "name": ""
     },
-    "version": "1.0.0"
+    "version": "1.1.0"
   },
   "paths": {
     "/api/v1/admin/backup": {
@@ -402,6 +402,101 @@
           },
           "403": {
             "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "handlers::auth"
+        ],
+        "operationId": "update",
+        "parameters": [
+          {
+            "name": "username",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateUserReq"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid role"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/auth/users/{username}/password": {
+      "put": {
+        "tags": [
+          "handlers::auth"
+        ],
+        "operationId": "reset_password",
+        "parameters": [
+          {
+            "name": "username",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResetPasswordReq"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Password reset"
+          },
+          "400": {
+            "description": "Invalid password"
           },
           "404": {
             "description": "Not found"
@@ -2521,6 +2616,12 @@
             "type": "string",
             "default": ""
           },
+          "created_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix timestamp when the item was added to the library.",
+            "default": 0
+          },
           "id": {
             "type": "string",
             "default": ""
@@ -2661,6 +2762,18 @@
             "type": "string"
           }
         }
+      },
+      "ResetPasswordReq": {
+        "type": "object",
+        "required": [
+          "password"
+        ],
+        "properties": {
+          "password": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
       },
       "SessionView": {
         "type": "object",
@@ -2885,6 +2998,11 @@
           },
           "poster": {
             "type": "string"
+          },
+          "saved_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix timestamp when the torrent was first added."
           },
           "seeds": {
             "type": "integer",
@@ -3123,6 +3241,18 @@
         },
         "additionalProperties": false
       },
+      "UpdateUserReq": {
+        "type": "object",
+        "required": [
+          "role"
+        ],
+        "properties": {
+          "role": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
       "UserReq": {
         "type": "object",
         "required": [
@@ -3142,9 +3272,13 @@
       "UserView": {
         "type": "object",
         "required": [
-          "username"
+          "username",
+          "role"
         ],
         "properties": {
+          "role": {
+            "type": "string"
+          },
           "username": {
             "type": "string"
           }

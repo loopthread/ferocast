@@ -312,6 +312,7 @@ struct Meta {
     data: Option<String>,
     owner: Option<String>,
     allow_trackers: bool,
+    saved_at: Option<i64>,
 }
 
 impl Meta {
@@ -323,8 +324,18 @@ impl Meta {
             data: Some(t.data.clone()),
             owner: t.owner.clone(),
             allow_trackers: t.allow_trackers,
+            // Legacy rows have no timestamp; assigning one on restore keeps the
+            // dashboard ordering useful after an upgrade.
+            saved_at: (t.saved_at > 0).then_some(t.saved_at),
         }
     }
+}
+
+fn now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
 }
 
 pub struct LibrqbitTorrentService {
@@ -584,6 +595,7 @@ impl LibrqbitTorrentService {
             cache_dir: cache_dir.to_string(),
             owner: info.owner.clone(),
             allow_trackers,
+            saved_at: info.saved_at,
         };
         self.storage
             .save_torrent(hash, &st)
@@ -988,6 +1000,7 @@ impl LibrqbitTorrentService {
             download_speed_mbps: 0.0,
             upload_speed_mbps: 0.0,
             state: String::new(),
+            saved_at: meta.saved_at.unwrap_or_else(now_secs),
         }
     }
 
@@ -1200,6 +1213,7 @@ impl TorrentService for LibrqbitTorrentService {
             data: req.data,
             owner: req.owner,
             allow_trackers,
+            saved_at: None,
         };
         self.add_inner_unguarded(source, stored_link, meta, placement, true, false)
             .await
@@ -1230,6 +1244,7 @@ impl TorrentService for LibrqbitTorrentService {
             data,
             owner,
             allow_trackers,
+            saved_at: None,
         };
         let link = format!(
             "bytes:{}",
@@ -1296,6 +1311,7 @@ impl TorrentService for LibrqbitTorrentService {
             cache_dir,
             owner: info.owner.clone(),
             allow_trackers,
+            saved_at: info.saved_at,
         };
         self.storage
             .save_torrent(hash, &st)
@@ -1778,6 +1794,7 @@ mod tests {
                     cache_dir: String::new(),
                     owner: Some("user".into()),
                     allow_trackers: false,
+                    saved_at: 0,
                 },
             )
             .await
@@ -1810,6 +1827,7 @@ mod tests {
                     cache_dir: String::new(),
                     owner: Some("user".into()),
                     allow_trackers: false,
+                    saved_at: 0,
                 },
             )
             .await

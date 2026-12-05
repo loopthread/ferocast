@@ -60,6 +60,7 @@ async fn torrent_infos(state: &AppState, hashes: Vec<String>) -> Vec<crate::mode
                     download_speed_mbps: 0.0,
                     upload_speed_mbps: 0.0,
                     state: String::new(),
+                    saved_at: 0,
                 })
         })
         .collect()
@@ -173,6 +174,7 @@ pub async fn list(
                         download_speed_mbps: 0.0,
                         upload_speed_mbps: 0.0,
                         state: String::new(),
+                        saved_at: 0,
                     })
             })
             .collect();
@@ -188,6 +190,7 @@ pub async fn list(
             year: s.year,
             rating: s.rating,
             tags: s.tags,
+            created_at: s.created_at,
             linked_torrents: links,
         });
     }
@@ -235,6 +238,7 @@ pub async fn create(
                 year: existing.year,
                 rating: existing.rating,
                 tags: existing.tags,
+                created_at: existing.created_at,
                 linked_torrents: links,
             }),
         ));
@@ -252,8 +256,9 @@ pub async fn create(
         year: req.year.clone().unwrap_or_default(),
         rating: req.rating.unwrap_or(0.0),
         tags: String::new(),
+        created_at: 0,
     };
-    state
+    let saved = state
         .storage
         .create_media(&saved)
         .await
@@ -272,6 +277,7 @@ pub async fn create(
             year: saved.year,
             rating: saved.rating,
             tags: saved.tags,
+            created_at: saved.created_at,
             linked_torrents: vec![],
         }),
     ))
@@ -298,6 +304,7 @@ pub async fn get(
         year: s.year,
         rating: s.rating,
         tags: s.tags,
+        created_at: s.created_at,
         linked_torrents: links,
     }))
 }
@@ -346,6 +353,7 @@ pub async fn update(
         year: s.year,
         rating: s.rating,
         tags: s.tags,
+        created_at: s.created_at,
         linked_torrents: links,
     }))
 }
@@ -562,6 +570,7 @@ pub async fn continue_watching(
                             download_speed_mbps: 0.0,
                             upload_speed_mbps: 0.0,
                             state: String::new(),
+                            saved_at: 0,
                         })
                 })
                 .collect();
@@ -578,6 +587,7 @@ pub async fn continue_watching(
                     year: s.year,
                     rating: s.rating,
                     tags: s.tags,
+                    created_at: s.created_at,
                     linked_torrents: links,
                 },
                 resume_hash: Some(resume_hash),
@@ -711,6 +721,7 @@ pub async fn media_by_tmdb(
             year: s.year,
             rating: s.rating,
             tags: s.tags,
+            created_at: s.created_at,
             linked_torrents: links,
         })));
     }

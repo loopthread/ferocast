@@ -33,7 +33,7 @@
         <option v-for="t in allTags" :key="t" :value="t">{{ t }}</option>
       </select>
       <select v-model="libSort" class="input select" @change="loadLibrary">
-        <option value="">Recent</option>
+        <option value="">Date added</option>
         <option value="title">Title</option>
         <option value="rating">Rating</option>
       </select>
@@ -42,16 +42,27 @@
 
     <h2 class="section-title">My Library</h2>
     <div class="grid grid-cols-2 md:grid-cols-4 gap-4">
-      <RouterLink v-for="m in library" :key="m.id" :to="`/media/${m.id}`" class="glass rounded-2xl overflow-hidden hover:scale-[1.02] transition">
-        <img v-if="m.poster" :src="m.poster" :alt="m.title" loading="lazy" class="w-full aspect-[2/3] object-cover" />
-        <div class="p-3">
-          <div class="font-medium text-sm">{{ m.title }}</div>
-          <div class="help">{{ m.year }}<span v-if="m.rating"> · {{ m.rating }}★</span></div>
-          <div v-if="tagList(m).length" class="flex flex-wrap gap-1 mt-2">
-            <span v-for="t in tagList(m)" :key="t" class="chip text-[10px]">{{ t }}</span>
+      <div v-for="m in library" :key="m.id" class="relative group">
+        <RouterLink :to="`/media/${m.id}`" class="glass rounded-2xl overflow-hidden hover:scale-[1.02] transition block">
+          <img v-if="m.poster" :src="m.poster" :alt="m.title" loading="lazy" class="w-full aspect-[2/3] object-cover" />
+          <div class="p-3">
+            <div class="font-medium text-sm">{{ m.title }}</div>
+            <div class="help">{{ m.year }}<span v-if="m.rating"> · {{ m.rating }}★</span></div>
+            <div v-if="tagList(m).length" class="flex flex-wrap gap-1 mt-2">
+              <span v-for="t in tagList(m)" :key="t" class="chip text-[10px]">{{ t }}</span>
+            </div>
           </div>
-        </div>
-      </RouterLink>
+        </RouterLink>
+        <button
+          type="button"
+          class="btn btn-danger btn-sm absolute top-2 right-2 opacity-100 md:opacity-0 md:group-hover:opacity-100 focus:opacity-100"
+          :aria-label="`Remove ${m.title} from library`"
+          :disabled="removingId === m.id"
+          @click="removeFromLibrary(m)"
+        >
+          {{ removingId === m.id ? "Removing…" : "Remove" }}
+        </button>
+      </div>
     </div>
     <div v-if="libLoading" class="help text-sm mt-2">Loading…</div>
     <div v-else-if="!library.length && (libQuery || libTag)" class="help text-sm mt-2">No items match these filters.</div>
@@ -75,6 +86,7 @@ const libSort = ref("");
 const allTags = ref<string[]>([]);
 const libError = ref("");
 const libLoading = ref(false);
+const removingId = ref("");
 const searched = ref(false);
 // "media_type:tmdb_id" for every library item, from the last unfiltered load.
 const ownedKeys = ref<Set<string>>(new Set());
@@ -108,6 +120,25 @@ async function loadLibrary() {
   }
 }
 onMounted(loadLibrary);
+
+async function removeFromLibrary(m: any) {
+  if (removingId.value) return;
+  const ok = confirm(
+    `Remove "${m.title}" from your library? Linked torrents that you own and that only this item uses will be deleted with their cached data.`,
+  );
+  if (!ok) return;
+  removingId.value = m.id;
+  libError.value = "";
+  try {
+    await api(`/api/v1/media/${m.id}`, { method: "DELETE" });
+    ownedKeys.value.delete(`${m.media_type}:${m.tmdb_id}`);
+    await loadLibrary();
+  } catch (e: any) {
+    libError.value = e.message || "Failed to remove from library";
+  } finally {
+    removingId.value = "";
+  }
+}
 
 function tagList(m: any): string[] {
   return (m.tags || "").split(",").map((t: string) => t.trim()).filter(Boolean);

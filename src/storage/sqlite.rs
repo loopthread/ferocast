@@ -16,6 +16,8 @@ pub struct SavedMedia {
     pub year: String,
     pub rating: f64,
     pub tags: String,
+    /// Unix timestamp when the item was added to the library.
+    pub created_at: i64,
 }
 
 #[derive(Debug, Clone)]
@@ -32,6 +34,8 @@ pub struct SavedTorrent {
     /// Whether this torrent may contact embedded trackers. False for untrusted
     /// user additions and legacy rows unless an administrator already owned them.
     pub allow_trackers: bool,
+    /// Unix timestamp when the torrent was first added. 0 for legacy rows.
+    pub saved_at: i64,
 }
 
 /// Torrent hashes affected by deleting a user. `removed` torrents were deleted;
@@ -494,7 +498,7 @@ impl Storage {
     pub async fn list_torrents(&self) -> Result<Vec<SavedTorrent>, String> {
         self.run(|conn| {
             let mut stmt = conn
-                .prepare("SELECT hash,link,title,category,poster,data,cache_dir,owner,allow_trackers FROM torrents")
+                .prepare("SELECT hash,link,title,category,poster,data,cache_dir,owner,allow_trackers,saved_at FROM torrents")
                 .map_err(|e| e.to_string())?;
             let rows = stmt
                 .query_map([], |r| {
@@ -508,6 +512,7 @@ impl Storage {
                         cache_dir: r.get(6)?,
                         owner: r.get(7).ok(),
                         allow_trackers: r.get::<_, i64>(8).unwrap_or(0) != 0,
+                        saved_at: r.get(9).unwrap_or(0),
                     })
                 })
                 .map_err(|e| e.to_string())?;
@@ -521,7 +526,7 @@ impl Storage {
         let hash = hash.to_owned();
         self.run(move |conn| {
             let mut stmt = conn
-                .prepare("SELECT hash,link,title,category,poster,data,cache_dir,owner,allow_trackers FROM torrents WHERE hash = ?1")
+                .prepare("SELECT hash,link,title,category,poster,data,cache_dir,owner,allow_trackers,saved_at FROM torrents WHERE hash = ?1")
                 .ok()?;
             stmt.query_row(params![hash], |r| {
                 Ok(SavedTorrent {
@@ -534,6 +539,7 @@ impl Storage {
                     cache_dir: r.get(6)?,
                     owner: r.get(7).ok(),
                     allow_trackers: r.get::<_, i64>(8).unwrap_or(0) != 0,
+                    saved_at: r.get(9).unwrap_or(0),
                 })
             })
             .ok()
@@ -544,10 +550,16 @@ impl Storage {
     pub async fn save_torrent(&self, hash: &str, t: &SavedTorrent) -> Result<(), String> {
         let hash = hash.to_owned();
         let t = t.clone();
+        // Keep the original add time across metadata and owner updates.
+        let saved_at = if t.saved_at > 0 {
+            t.saved_at
+        } else {
+            chrono_now()
+        };
         self.run(move |conn| {
             conn.execute(
                 "INSERT INTO torrents(hash,link,title,category,poster,data,saved_at,cache_dir,owner,allow_trackers) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10) ON CONFLICT(hash) DO UPDATE SET link=excluded.link,title=excluded.title,category=excluded.category,poster=excluded.poster,data=excluded.data,saved_at=excluded.saved_at,cache_dir=excluded.cache_dir,owner=excluded.owner,allow_trackers=excluded.allow_trackers",
-                params![hash, t.link, t.title, t.category, t.poster, t.data, chrono_now(), t.cache_dir, t.owner, t.allow_trackers],
+                params![hash, t.link, t.title, t.category, t.poster, t.data, saved_at, t.cache_dir, t.owner, t.allow_trackers],
             )
             .map_err(|e| e.to_string())?;
             Ok(())
@@ -756,14 +768,16 @@ impl Storage {
         .await
     }
 
-    pub async fn create_media(&self, m: &SavedMedia) -> Result<(), String> {
-        let m = m.clone();
+    pub async fn create_media(&self, m: &SavedMedia) -> Result<SavedMedia, String> {
+        let mut m = m.clone();
+        let created_at = chrono_now();
+        m.created_at = created_at;
         self.run(move |conn| {
             conn.execute(
                 "INSERT INTO media_items(id,user_id,tmdb_id,media_type,title,overview,poster,backdrop,year,rating,tags,created_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
-                params![m.id, m.user_id, m.tmdb_id, m.media_type, m.title, m.overview, m.poster, m.backdrop, m.year, m.rating, m.tags, chrono_now()],
+                params![m.id, m.user_id, m.tmdb_id, m.media_type, m.title, m.overview, m.poster, m.backdrop, m.year, m.rating, m.tags, created_at],
             ).map_err(|e| e.to_string())?;
-            Ok(())
+            Ok(m)
         })
         .await
     }
@@ -829,7 +843,7 @@ impl Storage {
     pub async fn list_media(&self, user_id: &str) -> Vec<SavedMedia> {
         let user_id = user_id.to_owned();
         self.run(move |conn| {
-            let mut stmt = match conn.prepare("SELECT id,user_id,tmdb_id,media_type,title,overview,poster,backdrop,year,rating,tags FROM media_items WHERE user_id = ?1") {
+            let mut stmt = match conn.prepare("SELECT id,user_id,tmdb_id,media_type,title,overview,poster,backdrop,year,rating,tags,created_at FROM media_items WHERE user_id = ?1 ORDER BY created_at DESC, rowid DESC") {
                 Ok(s) => s, Err(_) => return vec![],
             };
             let rows = stmt
@@ -846,6 +860,7 @@ impl Storage {
                         year: r.get(8)?,
                         rating: r.get(9)?,
                         tags: r.get(10)?,
+                        created_at: r.get(11)?,
                     })
                 })
                 .ok();
@@ -874,7 +889,7 @@ impl Storage {
         let sort = sort.map(str::to_owned);
         self.run(move |conn| {
             let mut sql = String::from(
-                "SELECT id,user_id,tmdb_id,media_type,title,overview,poster,backdrop,year,rating,tags \
+                "SELECT id,user_id,tmdb_id,media_type,title,overview,poster,backdrop,year,rating,tags,created_at \
                  FROM media_items WHERE user_id = ?",
             );
             let mut values: Vec<rusqlite::types::Value> = vec![user_id.into()];
@@ -885,7 +900,7 @@ impl Storage {
             match sort.as_deref() {
                 Some("title") => sql.push_str(" ORDER BY title"),
                 Some("rating") => sql.push_str(" ORDER BY rating DESC"),
-                _ => {}
+                _ => sql.push_str(" ORDER BY created_at DESC, rowid DESC"),
             }
             sql.push_str(" LIMIT ? OFFSET ?");
             let limit = limit
@@ -912,6 +927,7 @@ impl Storage {
                         year: r.get(8)?,
                         rating: r.get(9)?,
                         tags: r.get(10)?,
+                        created_at: r.get(11)?,
                     })
                 })
                 .ok();
@@ -927,7 +943,7 @@ impl Storage {
         let id = id.to_owned();
         self.run(move |conn| {
             conn.query_row(
-                "SELECT id,user_id,tmdb_id,media_type,title,overview,poster,backdrop,year,rating,tags FROM media_items WHERE id = ?1",
+                "SELECT id,user_id,tmdb_id,media_type,title,overview,poster,backdrop,year,rating,tags,created_at FROM media_items WHERE id = ?1",
                 params![id],
                 |r| Ok(SavedMedia {
                     id: r.get(0)?,
@@ -941,6 +957,7 @@ impl Storage {
                     year: r.get(8)?,
                     rating: r.get(9)?,
                     tags: r.get(10)?,
+                    created_at: r.get(11)?,
                 }),
             )
             .ok()
@@ -1203,6 +1220,40 @@ impl Storage {
         .await
     }
 
+    pub async fn set_user_role(&self, username: &str, role: &str) -> Result<bool, String> {
+        let username = username.to_owned();
+        let role = role.to_owned();
+        self.run(move |conn| {
+            let updated = conn
+                .execute(
+                    "UPDATE users SET role = ?1 WHERE username = ?2",
+                    params![role, username],
+                )
+                .map_err(|e| e.to_string())?;
+            Ok(updated > 0)
+        })
+        .await
+    }
+
+    pub async fn set_user_password(
+        &self,
+        username: &str,
+        password_hash: &str,
+    ) -> Result<bool, String> {
+        let username = username.to_owned();
+        let password_hash = password_hash.to_owned();
+        self.run(move |conn| {
+            let updated = conn
+                .execute(
+                    "UPDATE users SET password = ?1 WHERE username = ?2",
+                    params![password_hash, username],
+                )
+                .map_err(|e| e.to_string())?;
+            Ok(updated > 0)
+        })
+        .await
+    }
+
     pub async fn get_user(&self, username: &str) -> Option<(String, String, String)> {
         let username = username.to_owned();
         self.run(move |conn| {
@@ -1403,7 +1454,7 @@ impl Storage {
         let media_type = media_type.to_owned();
         self.run(move |conn| {
             conn.query_row(
-                "SELECT id,user_id,tmdb_id,media_type,title,overview,poster,backdrop,year,rating,tags FROM media_items WHERE user_id = ?1 AND tmdb_id = ?2 AND media_type = ?3",
+                "SELECT id,user_id,tmdb_id,media_type,title,overview,poster,backdrop,year,rating,tags,created_at FROM media_items WHERE user_id = ?1 AND tmdb_id = ?2 AND media_type = ?3",
                 params![user_id, tmdb_id, media_type],
                 |r| Ok(SavedMedia {
                     id: r.get(0)?,
@@ -1417,6 +1468,7 @@ impl Storage {
                     year: r.get(8)?,
                     rating: r.get(9)?,
                     tags: r.get(10)?,
+                    created_at: r.get(11)?,
                 }),
             )
             .ok()
@@ -1527,6 +1579,7 @@ mod tests {
             cache_dir: String::new(),
             owner: Some(owner.into()),
             allow_trackers: true,
+            saved_at: 0,
         }
     }
 
@@ -1543,6 +1596,7 @@ mod tests {
             year: String::new(),
             rating: 0.0,
             tags: String::new(),
+            created_at: 0,
         }
     }
 
@@ -1828,6 +1882,15 @@ mod tests {
             page.iter().map(|item| item.id.as_str()).collect::<Vec<_>>(),
             vec!["a", "c", "b"]
         );
+
+        // The default order is newest first. Insertion order is the tie-breaker
+        // when several items share the same one-second timestamp.
+        let page = s.list_media_page("user", None, None, None, 0).await;
+        assert_eq!(
+            page.iter().map(|item| item.id.as_str()).collect::<Vec<_>>(),
+            vec!["c", "b", "a"]
+        );
+        assert!(page.iter().all(|item| item.created_at > 0));
     }
 
     #[tokio::test]
@@ -1884,5 +1947,24 @@ mod tests {
         );
         assert_eq!(s.get_refcount("shared").await.unwrap(), 1);
         let _ = std::fs::remove_file(&db);
+    }
+
+    #[tokio::test]
+    async fn torrent_saved_at_is_set_once_and_preserved() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Storage::new(&dir.path().join("ferocast.db")).await.unwrap();
+        let mut torrent = saved("hash", "user");
+        s.save_torrent("hash", &torrent).await.unwrap();
+
+        let first = s.get_torrent("hash").await.unwrap();
+        assert!(first.saved_at > 0);
+
+        torrent.saved_at = first.saved_at;
+        torrent.title = "updated title".into();
+        s.save_torrent("hash", &torrent).await.unwrap();
+
+        let second = s.get_torrent("hash").await.unwrap();
+        assert_eq!(second.saved_at, first.saved_at);
+        assert_eq!(second.title, "updated title");
     }
 }

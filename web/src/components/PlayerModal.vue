@@ -16,6 +16,7 @@
         @canplay="onReady"
         @playing="onReady"
         @pause="saveProgress()"
+        @volumechange="saveVolume"
         @ended="onEnded"
         @error="onError"
       >
@@ -37,6 +38,21 @@
             {{ subtitleLabel(track) }}
           </option>
         </select>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-3">
+        <label :for="speedSelectId" class="help shrink-0">Speed</label>
+        <select :id="speedSelectId" v-model.number="playbackRate" class="select" @change="applyPlaybackRate">
+          <option :value="0.75">0.75×</option>
+          <option :value="1">1×</option>
+          <option :value="1.25">1.25×</option>
+          <option :value="1.5">1.5×</option>
+          <option :value="2">2×</option>
+        </select>
+        <button v-if="pipSupported" type="button" class="btn btn-secondary btn-sm" @click="togglePip">
+          Picture in picture
+        </button>
+        <span class="help">Space play/pause · ←/→ seek · F fullscreen · M mute</span>
       </div>
 
       <div v-if="upNextVisible && nextFile" class="flex items-center justify-between gap-3 rounded-xl bg-white/10 px-4 py-3">
@@ -119,6 +135,12 @@ const subtitleTracks = ref<SubtitleTrack[]>([]);
 const selectedTrack = ref<number | "off">("off");
 const subtitleSelectId = computed(() => `subtitles-${props.hash}-${props.fileId}`);
 const subtitleKey = computed(() => `ferocast_subtitle:${props.hash}:${props.fileId}`);
+const speedSelectId = computed(() => `speed-${props.hash}-${props.fileId}`);
+const playbackRate = ref(1);
+const pipSupported = computed(() => !!document.pictureInPictureEnabled);
+const PLAYBACK_RATE_KEY = "ferocast_playback_rate";
+const VOLUME_KEY = "ferocast_volume";
+const MUTED_KEY = "ferocast_muted";
 const orderedPlaylist = computed(() => episodeOrder(props.playlist ?? []));
 const nextFile = computed(() => {
   const index = orderedPlaylist.value.findIndex((f) => f.id === props.fileId);
@@ -308,6 +330,72 @@ function onReady() {
   ready.value = true;
   slow.value = false;
   if (slowTimer) clearTimeout(slowTimer);
+  applyPlaybackRate();
+  loadVolume();
+}
+
+function loadPlaybackRate() {
+  try {
+    const parsed = Number(localStorage.getItem(PLAYBACK_RATE_KEY));
+    if (Number.isFinite(parsed) && parsed >= 0.5 && parsed <= 2) playbackRate.value = parsed;
+  } catch {
+    // Preferences are best effort.
+  }
+}
+
+function applyPlaybackRate() {
+  const v = videoEl.value;
+  if (v) v.playbackRate = playbackRate.value;
+  try {
+    localStorage.setItem(PLAYBACK_RATE_KEY, String(playbackRate.value));
+  } catch {
+    // Preferences are best effort.
+  }
+}
+
+function loadVolume() {
+  const v = videoEl.value;
+  if (!v) return;
+  try {
+    const parsed = Number(localStorage.getItem(VOLUME_KEY));
+    if (Number.isFinite(parsed)) v.volume = Math.min(1, Math.max(0, parsed));
+    v.muted = localStorage.getItem(MUTED_KEY) === "true";
+  } catch {
+    // Preferences are best effort.
+  }
+}
+
+function saveVolume() {
+  const v = videoEl.value;
+  if (!v) return;
+  try {
+    localStorage.setItem(VOLUME_KEY, String(v.volume));
+    localStorage.setItem(MUTED_KEY, String(v.muted));
+  } catch {
+    // Preferences are best effort.
+  }
+}
+
+async function togglePip() {
+  const v = videoEl.value;
+  if (!v) return;
+  try {
+    if (document.pictureInPictureElement) await document.exitPictureInPicture();
+    else await v.requestPictureInPicture();
+  } catch {
+    // The browser may reject PiP without a direct user gesture.
+  }
+}
+
+async function toggleFullscreen() {
+  const v = videoEl.value;
+  if (!v) return;
+  try {
+    if (document.fullscreenElement) await document.exitFullscreen();
+    else await v.requestFullscreen();
+  } catch {
+    // Fullscreen may be unavailable or blocked.
+  }
 }
 
 function onError() {
@@ -390,15 +478,56 @@ function onVisibilityChange() {
   if (document.visibilityState === "hidden") saveProgress(true);
 }
 
+function isTypingTarget(target: EventTarget | null): boolean {
+  return (
+    target instanceof HTMLElement &&
+    (target.isContentEditable ||
+      ["INPUT", "TEXTAREA", "SELECT", "BUTTON"].includes(target.tagName))
+  );
+}
+
 function onKey(e: KeyboardEvent) {
-  if (e.key === "Escape") close();
-  else trapFocus(e);
+  if (e.key === "Escape") {
+    close();
+    return;
+  }
+  trapFocus(e);
+  const v = videoEl.value;
+  if (!v || isTypingTarget(e.target)) return;
+  switch (e.key) {
+    case " ":
+    case "k":
+      e.preventDefault();
+      if (v.paused) void v.play();
+      else v.pause();
+      break;
+    case "ArrowLeft":
+      e.preventDefault();
+      v.currentTime = Math.max(0, v.currentTime - 5);
+      break;
+    case "ArrowRight":
+      e.preventDefault();
+      v.currentTime = Math.min(v.duration || Infinity, v.currentTime + 5);
+      break;
+    case "f":
+      e.preventDefault();
+      void toggleFullscreen();
+      break;
+    case "m":
+      v.muted = !v.muted;
+      break;
+    case "p":
+      if (pipSupported.value) void togglePip();
+      break;
+  }
 }
 
 onMounted(() => {
   previousFocus = document.activeElement as HTMLElement | null;
   closeBtn.value?.focus();
   window.addEventListener("keydown", onKey);
+  loadPlaybackRate();
+  loadVolume();
   slowTimer = setTimeout(() => (slow.value = true), 15000);
   loadStats();
   statsTimer = setInterval(() => {

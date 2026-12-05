@@ -59,7 +59,7 @@ manage roles and credentials without touching the database.
       bytes, and let users dismiss entries.
 - [x] Add mark-watched/unwatched controls on media details and torrent details,
       plus dismiss controls in Continue Watching.
-- [ ] P1 player polish: playback speed, Picture-in-Picture, keyboard shortcuts,
+- [x] P1 player polish: playback speed, Picture-in-Picture, keyboard shortcuts,
       remembered volume/subtitle choice, and saving progress on `pagehide`.
 
 **Exit criteria:** two users on the same torrent have independent progress;

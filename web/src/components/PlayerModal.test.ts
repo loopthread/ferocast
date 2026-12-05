@@ -89,6 +89,42 @@ describe("PlayerModal progress", () => {
   });
 });
 
+describe("PlayerModal playback controls", () => {
+  it("applies and remembers the playback speed", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => json({ peers: 0, seeds: 0 })));
+    const w = mount(PlayerModal, { props: { hash: "h", fileId: 1, path: "a.mp4" } });
+    await flushPromises();
+
+    await w.find("#speed-h-1").setValue("1.5");
+    await flushPromises();
+
+    expect((w.find("video").element as HTMLVideoElement).playbackRate).toBe(1.5);
+    expect(localStorage.getItem("ferocast_playback_rate")).toBe("1.5");
+    w.unmount();
+  });
+
+  it("seeks with the arrow keys", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => json({ peers: 0, seeds: 0 })));
+    const w = mount(PlayerModal, { props: { hash: "h", fileId: 1, path: "a.mp4" } });
+    await flushPromises();
+
+    const video = w.find("video").element as HTMLVideoElement;
+    let time = 10;
+    Object.defineProperty(video, "currentTime", {
+      get: () => time,
+      set: (value) => (time = value),
+      configurable: true,
+    });
+    Object.defineProperty(video, "duration", { value: 100, configurable: true });
+
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight" }));
+    expect(time).toBe(15);
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft" }));
+    expect(time).toBe(10);
+    w.unmount();
+  });
+});
+
 describe("PlayerModal progress on close", () => {
   it("saves with keepalive when the page is hidden or closing", async () => {
     const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) =>
@@ -356,7 +392,7 @@ describe("PlayerModal subtitles", () => {
     const w = mount(PlayerModal, { props: { hash: "h", fileId: 1, path: "a.mp4" } });
     await flushPromises();
 
-    expect(w.find("select").exists()).toBe(false);
+    expect(w.find("#subtitles-h-1").exists()).toBe(false);
     expect(w.find("track").exists()).toBe(false);
     expect(w.text()).not.toContain("Subtitles");
     w.unmount();
@@ -369,7 +405,7 @@ describe("PlayerModal subtitles", () => {
     await flushPromises();
 
     expect(fetchMock.mock.calls.some(([url]) => url === "/subs/h/1")).toBe(false);
-    expect(w.find("select").exists()).toBe(false);
+    expect(w.find("#subtitles-h-1").exists()).toBe(false);
     w.unmount();
   });
 });

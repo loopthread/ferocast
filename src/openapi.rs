@@ -10,7 +10,7 @@ use crate::models;
 /// version in `Cargo.toml`: a `0.x` app release can ship API `1.x` unchanged.
 /// Bump the major here when making breaking API changes, and add the next
 /// `/api/vN` prefix with a deprecation window for the old one.
-pub const API_VERSION: &str = "1.1.0";
+pub const API_VERSION: &str = "1.2.0";
 
 #[derive(OpenApi)]
 #[openapi(
@@ -49,6 +49,7 @@ pub const API_VERSION: &str = "1.1.0";
         handlers::subs::tracks,
         handlers::viewed::list,
         handlers::viewed::mark,
+        handlers::viewed::unmark,
         handlers::playlist::one,
         handlers::playlist::all,
         handlers::settings::get,
@@ -188,6 +189,7 @@ mod tests {
         "/play/{hash}/{id}",
         "/subs/{hash}/{id}",
         "/viewed/{hash}",
+        "/viewed/{hash}/{file_index}",
         "/viewed",
         "/playlist/{*path}",
         "/playlist/all.m3u",

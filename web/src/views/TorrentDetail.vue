@@ -45,6 +45,9 @@
                 <button @click="preload(f)" :disabled="preloading === f.id" class="btn btn-secondary btn-sm">
                   {{ preloading === f.id ? "Preloading." : "Preload" }}
                 </button>
+                <button @click="toggleWatched(f)" class="btn btn-secondary btn-sm">
+                  {{ isWatched(f.id) ? "Mark unwatched" : "Mark watched" }}
+                </button>
                 <button @click="play(f)" class="btn btn-accent btn-sm">Play</button>
               </div>
             </td>
@@ -55,6 +58,7 @@
       <div v-if="hiddenCount" class="px-4 py-3 help border-t border-white/5">
         {{ hiddenCount }} non-video {{ hiddenCount === 1 ? "file is" : "files are" }} hidden.
       </div>
+      <p v-if="watchError" class="notice-error px-4 pb-3">{{ watchError }}</p>
     </div>
 
     <PlayerModal
@@ -64,7 +68,7 @@
       :path="playing.path"
       :playlist="videos"
       @play-next="play"
-      @close="playing = null"
+      @close="closePlayer"
     />
   </div>
   <div v-else class="text-slate-400">Loading…</div>
@@ -81,6 +85,8 @@ const route = useRoute();
 const t = ref<Torrent | null>(null);
 const playing = ref<{ id: number; path: string } | null>(null);
 const preloading = ref<number | null>(null);
+const watchedFiles = ref<Set<number>>(new Set());
+const watchError = ref("");
 const error = ref("");
 const POLL_MS = 5000;
 let pollTimer: ReturnType<typeof setInterval> | null = null;
@@ -100,6 +106,53 @@ async function load() {
 
 function play(f: { id: number; path: string }) {
   playing.value = { id: f.id, path: f.path };
+}
+
+function closePlayer() {
+  playing.value = null;
+  void loadProgress();
+}
+
+async function loadProgress() {
+  if (!t.value) return;
+  try {
+    const entries = await api<{ file_index: number; watched?: boolean }[]>(
+      `/viewed/${t.value.hash}`,
+    );
+    watchedFiles.value = new Set(
+      entries.filter((e) => e.watched).map((e) => e.file_index),
+    );
+  } catch {
+    watchedFiles.value = new Set();
+  }
+}
+
+function isWatched(fileId: number): boolean {
+  return watchedFiles.value.has(fileId);
+}
+
+async function toggleWatched(f: { id: number }) {
+  if (!t.value) return;
+  watchError.value = "";
+  try {
+    if (isWatched(f.id)) {
+      await api(`/viewed/${t.value.hash}/${f.id}`, { method: "DELETE" });
+    } else {
+      await api("/viewed", {
+        method: "POST",
+        body: JSON.stringify({
+          hash: t.value.hash,
+          file_index: f.id,
+          time_code: 0,
+          duration: 0,
+          watched: true,
+        }),
+      });
+    }
+    await loadProgress();
+  } catch (e: any) {
+    watchError.value = e.message || "Failed to update watched state";
+  }
 }
 
 async function preload(f: { id: number; path: string }) {
@@ -123,8 +176,9 @@ async function preload(f: { id: number; path: string }) {
   }
 }
 
-onMounted(() => {
-  load();
+onMounted(async () => {
+  await load();
+  await loadProgress();
   pollTimer = setInterval(() => {
     if (document.visibilityState === "visible") load();
   }, POLL_MS);

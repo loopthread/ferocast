@@ -152,6 +152,69 @@ describe("MediaDetails library management", () => {
     w.unmount();
   });
 
+  it("marks a linked file watched and unwatched", async () => {
+    let viewed: any[] = [];
+    const tracked = {
+      ...libraryItem,
+      linked_torrents: [
+        {
+          hash: "h",
+          title: "Tracked",
+          size: 100,
+          downloaded: 100,
+          finished: true,
+          files: [{ id: 1, path: "a.mkv", length: 100, downloaded: 100 }],
+        },
+      ],
+    };
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === "/api/v1/media/item-1" && !init?.method) return json(tracked);
+      if (url === "/viewed/h") return json(viewed);
+      if (url === "/viewed" && init?.method === "POST") {
+        viewed = [{ file_index: 1, time_code: 0, duration: 0, watched: true }];
+        return new Response(null, { status: 204 });
+      }
+      if (url === "/viewed/h/1" && init?.method === "DELETE") {
+        viewed = [];
+        return new Response(null, { status: 204 });
+      }
+      if (url.startsWith("/api/v1/tmdb/details")) return json(tmdbDetails);
+      return json([]);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const w = mount(MediaDetails);
+    await flushPromises();
+
+    await w.findAll("button").find((b) => b.text().includes("complete"))!.trigger("click");
+    await w.findAll("button").find((b) => b.text() === "Mark watched")!.trigger("click");
+    await flushPromises();
+
+    const mark = fetchMock.mock.calls.find(
+      ([url, init]) => url === "/viewed" && (init as RequestInit | undefined)?.method === "POST",
+    );
+    expect(mark).toBeDefined();
+    expect(JSON.parse((mark![1] as RequestInit).body as string)).toEqual({
+      hash: "h",
+      file_index: 1,
+      time_code: 0,
+      duration: 0,
+      watched: true,
+    });
+    expect(w.text()).toContain("Mark unwatched");
+
+    await w.findAll("button").find((b) => b.text() === "Mark unwatched")!.trigger("click");
+    await flushPromises();
+    expect(
+      fetchMock.mock.calls.some(
+        ([url, init]) =>
+          url === "/viewed/h/1" && (init as RequestInit | undefined)?.method === "DELETE",
+      ),
+    ).toBe(true);
+    expect(w.text()).toContain("Mark watched");
+    w.unmount();
+  });
+
   it("saves edited title, overview, and tags", async () => {
     const updated = { ...libraryItem, title: "New Title", overview: "New overview", tags: "a, b" };
     const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {

@@ -12,7 +12,7 @@ use crate::services::torrent::TorrentService;
 
 pub struct MockTorrentService {
     torrents: Mutex<HashMap<String, TorrentInfo>>,
-    viewed: Mutex<HashMap<String, Vec<ViewedEntry>>>,
+    viewed: Mutex<HashMap<(String, String), Vec<ViewedEntry>>>,
 }
 
 impl MockTorrentService {
@@ -277,28 +277,30 @@ impl TorrentService for MockTorrentService {
         })
     }
 
-    async fn list_viewed(&self, hash: &str) -> Vec<ViewedEntry> {
+    async fn list_viewed(&self, user_id: &str, hash: &str) -> Vec<ViewedEntry> {
         self.viewed
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .get(hash)
+            .get(&(user_id.to_string(), hash.to_string()))
             .cloned()
             .unwrap_or_default()
     }
 
-    async fn mark_viewed(&self, entry: ViewedEntry) {
+    async fn mark_viewed(&self, user_id: &str, entry: ViewedEntry) {
         let mut map = self.viewed.lock().unwrap_or_else(|p| p.into_inner());
-        let v = map.entry(entry.hash.clone()).or_default();
+        let v = map
+            .entry((user_id.to_string(), entry.hash.clone()))
+            .or_default();
         if let Some(e) = v.iter_mut().find(|e| e.file_index == entry.file_index) {
-            e.time_code = entry.time_code;
+            *e = entry;
         } else {
             v.push(entry);
         }
     }
 
-    async fn unmark_viewed(&self, hash: &str, file_index: usize) {
+    async fn unmark_viewed(&self, user_id: &str, hash: &str, file_index: usize) {
         let mut map = self.viewed.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(v) = map.get_mut(hash) {
+        if let Some(v) = map.get_mut(&(user_id.to_string(), hash.to_string())) {
             v.retain(|e| e.file_index != file_index);
         }
     }

@@ -338,6 +338,8 @@ fn now_secs() -> i64 {
         .unwrap_or(0)
 }
 
+type ViewedCache = HashMap<(String, String), (Vec<ViewedEntry>, Instant)>;
+
 pub struct LibrqbitTorrentService {
     session: Arc<Session>,
     storage: Arc<Storage>,
@@ -357,7 +359,7 @@ pub struct LibrqbitTorrentService {
     /// Keep optional preload work from consuming the playback pool.
     preload_slots: Arc<Semaphore>,
     add_slots: Arc<Semaphore>,
-    viewed: Mutex<HashMap<String, (Vec<ViewedEntry>, Instant)>>,
+    viewed: Mutex<ViewedCache>,
     pending: Mutex<Vec<String>>,
     /// Cache folders being filled by an add that isn't saved yet. The orphan
     /// sweep must not touch these.
@@ -1056,7 +1058,7 @@ impl LibrqbitTorrentService {
         self.viewed
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .remove(hash);
+            .retain(|(_, cached_hash), _| cached_hash != hash);
         if let Some(dir) = entry.cache_dir.clone() {
             tokio::task::spawn_blocking(move || clear_cache_contents(&dir))
                 .await
@@ -1100,7 +1102,7 @@ impl LibrqbitTorrentService {
         self.viewed
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .remove(hash);
+            .retain(|(_, cached_hash), _| cached_hash != hash);
         if let Some(dir) = cache_dir {
             let remove = tokio::task::spawn_blocking(move || std::fs::remove_dir_all(dir)).await;
             match remove {
@@ -1589,77 +1591,93 @@ impl TorrentService for LibrqbitTorrentService {
         }
     }
 
-    async fn list_viewed(&self, hash: &str) -> Vec<ViewedEntry> {
+    async fn list_viewed(&self, user_id: &str, hash: &str) -> Vec<ViewedEntry> {
         const TTL: Duration = Duration::from_secs(60);
+        let key = (user_id.to_string(), hash.to_string());
         // check cache first
         {
             let inmem = self.viewed.lock().unwrap_or_else(|p| p.into_inner());
-            if let Some((entries, loaded)) = inmem.get(hash)
+            if let Some((entries, loaded)) = inmem.get(&key)
                 && loaded.elapsed() <= TTL
             {
                 return entries.clone();
             }
         }
         // load from storage
-        let rows = self.storage.list_viewed(hash).await;
+        let rows = self.storage.list_viewed(user_id, hash).await;
         let entries: Vec<ViewedEntry> = rows
             .into_iter()
-            .map(|(fi, tc)| ViewedEntry {
+            .map(|(fi, tc, duration, watched)| ViewedEntry {
                 hash: hash.to_string(),
                 file_index: fi,
                 time_code: tc,
+                duration,
+                watched,
             })
             .collect();
         let mut inmem = self.viewed.lock().unwrap_or_else(|p| p.into_inner());
-        inmem.insert(hash.to_string(), (entries.clone(), Instant::now()));
+        inmem.insert(key, (entries.clone(), Instant::now()));
         entries
     }
 
-    async fn list_viewed_many(&self, hashes: &[String]) -> Vec<ViewedEntry> {
+    async fn list_viewed_many(&self, user_id: &str, hashes: &[String]) -> Vec<ViewedEntry> {
         self.storage
-            .list_viewed_many(hashes)
+            .list_viewed_many(user_id, hashes)
             .await
             .into_iter()
-            .map(|(hash, file_index, time_code)| ViewedEntry {
-                hash,
-                file_index,
-                time_code,
-            })
+            .map(
+                |(hash, file_index, time_code, duration, watched)| ViewedEntry {
+                    hash,
+                    file_index,
+                    time_code,
+                    duration,
+                    watched,
+                },
+            )
             .collect()
     }
 
-    async fn mark_viewed(&self, entry: ViewedEntry) {
+    async fn mark_viewed(&self, user_id: &str, entry: ViewedEntry) {
         {
             let mut inmem = self.viewed.lock().unwrap_or_else(|p| p.into_inner());
-            let v = inmem
-                .entry(entry.hash.clone())
-                .or_insert_with(|| (Vec::new(), Instant::now()));
-            let entries = &mut v.0;
-            v.1 = Instant::now();
-            if let Some(e) = entries
-                .iter_mut()
-                .find(|e| e.file_index == entry.file_index)
-            {
-                e.time_code = entry.time_code;
-            } else {
-                entries.push(entry.clone());
+            // Only update a cache entry that already holds the full list. If it
+            // is absent, leave it absent so the next read loads every file from
+            // storage instead of caching just this one entry.
+            if let Some(v) = inmem.get_mut(&(user_id.to_string(), entry.hash.clone())) {
+                let entries = &mut v.0;
+                v.1 = Instant::now();
+                if let Some(e) = entries
+                    .iter_mut()
+                    .find(|e| e.file_index == entry.file_index)
+                {
+                    *e = entry.clone();
+                } else {
+                    entries.push(entry.clone());
+                }
             }
         }
         let _ = self
             .storage
-            .mark_viewed(&entry.hash, entry.file_index, entry.time_code)
+            .mark_viewed(
+                user_id,
+                &entry.hash,
+                entry.file_index,
+                entry.time_code,
+                entry.duration,
+                entry.watched,
+            )
             .await;
     }
 
-    async fn unmark_viewed(&self, hash: &str, file_index: usize) {
+    async fn unmark_viewed(&self, user_id: &str, hash: &str, file_index: usize) {
         {
             let mut inmem = self.viewed.lock().unwrap_or_else(|p| p.into_inner());
-            if let Some(v) = inmem.get_mut(hash) {
+            if let Some(v) = inmem.get_mut(&(user_id.to_string(), hash.to_string())) {
                 v.0.retain(|e| e.file_index != file_index);
                 v.1 = Instant::now();
             }
         }
-        let _ = self.storage.delete_viewed(hash, file_index).await;
+        let _ = self.storage.delete_viewed(user_id, hash, file_index).await;
     }
 }
 

@@ -60,7 +60,7 @@ fn query_hashes(
 }
 
 /// Current database schema version. Bump this when a migration step is added.
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 
 /// Reads a setting without creating, migrating, or locking the database for
 /// writes. The updater uses this so `--update-check` can honor proxy settings
@@ -108,6 +108,59 @@ fn add_column_if_missing(
     }
     conn.execute(ddl, [])
         .map_err(|e| format!("migration failed for {table}.{column}: {e}"))?;
+    Ok(())
+}
+
+fn table_has_column(conn: &Connection, table: &str, column: &str) -> Result<bool, String> {
+    let mut stmt = conn
+        .prepare(&format!("PRAGMA table_info({table})"))
+        .map_err(|e| format!("cannot inspect {table} schema: {e}"))?;
+    let columns = stmt
+        .query_map([], |row| row.get::<_, String>(1))
+        .map_err(|e| format!("cannot inspect {table} columns: {e}"))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("cannot read {table} columns: {e}"))?;
+    Ok(columns.iter().any(|name| name == column))
+}
+
+/// Playback progress used to be global per torrent. Move it to a new table
+/// keyed by user, assigning legacy rows to the torrent owner (or the oldest
+/// administrator) so an upgrade does not silently discard resume positions.
+fn migrate_viewed_table(conn: &mut Connection) -> Result<(), String> {
+    if table_has_column(conn, "viewed", "user_id")? {
+        return Ok(());
+    }
+    let tx = conn
+        .transaction()
+        .map_err(|e| format!("cannot start playback progress migration: {e}"))?;
+    tx.execute_batch(
+        r#"
+        CREATE TABLE viewed_v2 (
+            user_id TEXT NOT NULL,
+            hash TEXT NOT NULL,
+            file_index INTEGER NOT NULL,
+            time_code REAL NOT NULL,
+            duration REAL NOT NULL DEFAULT 0,
+            watched INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY(user_id, hash, file_index)
+        );
+        INSERT OR IGNORE INTO viewed_v2(user_id, hash, file_index, time_code, duration, watched)
+        SELECT COALESCE(
+                   (SELECT users.username FROM users WHERE users.username = torrents.owner),
+                   (SELECT users.username FROM users WHERE users.role = 'admin' ORDER BY users.rowid LIMIT 1),
+                   'admin'
+               ),
+               viewed.hash, viewed.file_index, viewed.time_code, 0, 0
+        FROM viewed LEFT JOIN torrents ON torrents.hash = viewed.hash;
+        DROP TABLE viewed;
+        ALTER TABLE viewed_v2 RENAME TO viewed;
+        CREATE INDEX IF NOT EXISTS idx_viewed_hash ON viewed(hash);
+        CREATE INDEX IF NOT EXISTS idx_viewed_user ON viewed(user_id);
+        "#,
+    )
+    .map_err(|e| format!("cannot migrate playback progress: {e}"))?;
+    tx.commit()
+        .map_err(|e| format!("cannot commit playback progress migration: {e}"))?;
     Ok(())
 }
 
@@ -270,6 +323,12 @@ fn migrate_schema(conn: &mut Connection) -> Result<(), String> {
     )?;
 
     promote_legacy_admin(conn)?;
+    migrate_viewed_table(conn)?;
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_viewed_user ON viewed(user_id)",
+        [],
+    )
+    .map_err(|e| format!("cannot index playback progress by user: {e}"))?;
 
     // Existing untrusted torrents must fail closed. Preserve tracker access
     // only for torrents already owned by an administrator.
@@ -280,7 +339,7 @@ fn migrate_schema(conn: &mut Connection) -> Result<(), String> {
     )
     .map_err(|e| format!("cannot update torrent tracker policy: {e}"))?;
 
-    if version < SCHEMA_VERSION {
+    if version < 1 {
         dedupe_media(conn)?;
     }
     conn.execute(
@@ -386,10 +445,13 @@ impl Storage {
                 allow_trackers INTEGER NOT NULL DEFAULT 0
             );
             CREATE TABLE IF NOT EXISTS viewed (
+                user_id TEXT NOT NULL,
                 hash TEXT NOT NULL,
                 file_index INTEGER NOT NULL,
                 time_code REAL NOT NULL,
-                PRIMARY KEY(hash, file_index)
+                duration REAL NOT NULL DEFAULT 0,
+                watched INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY(user_id, hash, file_index)
             );
             CREATE TABLE IF NOT EXISTS users (
                 username TEXT PRIMARY KEY,
@@ -580,17 +642,24 @@ impl Storage {
         .await
     }
 
-    pub async fn list_viewed(&self, hash: &str) -> Vec<(usize, f64)> {
+    pub async fn list_viewed(&self, user_id: &str, hash: &str) -> Vec<(usize, f64, f64, bool)> {
+        let user_id = user_id.to_owned();
         let hash = hash.to_owned();
         self.run(move |conn| {
-            let mut stmt =
-                match conn.prepare("SELECT file_index,time_code FROM viewed WHERE hash = ?1") {
-                    Ok(s) => s,
-                    Err(_) => return vec![],
-                };
+            let mut stmt = match conn.prepare(
+                "SELECT file_index,time_code,duration,watched FROM viewed WHERE user_id = ?1 AND hash = ?2",
+            ) {
+                Ok(s) => s,
+                Err(_) => return vec![],
+            };
             let rows = stmt
-                .query_map(params![hash], |r| {
-                    Ok((r.get::<_, i64>(0)? as usize, r.get(1)?))
+                .query_map(params![user_id, hash], |r| {
+                    Ok((
+                        r.get::<_, i64>(0)? as usize,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get::<_, i64>(3)? != 0,
+                    ))
                 })
                 .ok();
             match rows {
@@ -602,7 +671,12 @@ impl Storage {
     }
 
     /// Viewed entries for several torrents in one query.
-    pub async fn list_viewed_many(&self, hashes: &[String]) -> Vec<(String, usize, f64)> {
+    pub async fn list_viewed_many(
+        &self,
+        user_id: &str,
+        hashes: &[String],
+    ) -> Vec<(String, usize, f64, f64, bool)> {
+        let user_id = user_id.to_owned();
         let hashes = hashes.to_vec();
         self.run(move |conn| {
             // Stay below SQLite's bound-variable limit for large libraries.
@@ -613,10 +687,12 @@ impl Storage {
                     .collect::<Vec<_>>()
                     .join(",");
                 let sql = format!(
-                    "SELECT hash, file_index, time_code FROM viewed WHERE hash IN ({placeholders})"
+                    "SELECT hash, file_index, time_code, duration, watched FROM viewed \
+                     WHERE user_id = ? AND hash IN ({placeholders})"
                 );
-                let values: Vec<rusqlite::types::Value> =
-                    chunk.iter().cloned().map(Into::into).collect();
+                let mut values: Vec<rusqlite::types::Value> = Vec::with_capacity(chunk.len() + 1);
+                values.push(user_id.clone().into());
+                values.extend(chunk.iter().cloned().map(Into::into));
                 let mut stmt = match conn.prepare(&sql) {
                     Ok(stmt) => stmt,
                     Err(_) => return out,
@@ -627,6 +703,8 @@ impl Storage {
                             row.get::<_, String>(0)?,
                             row.get::<_, i64>(1)? as usize,
                             row.get(2)?,
+                            row.get(3)?,
+                            row.get::<_, i64>(4)? != 0,
                         ))
                     })
                     .ok();
@@ -641,13 +719,17 @@ impl Storage {
 
     /// Every viewed entry for torrents linked into a user's library, in one
     /// query. Continue-watching used to issue one lookup per torrent.
-    pub async fn list_viewed_for_user(&self, user_id: &str) -> Vec<(String, usize, f64)> {
+    pub async fn list_viewed_for_user(
+        &self,
+        user_id: &str,
+    ) -> Vec<(String, usize, f64, f64, bool)> {
         let user_id = user_id.to_owned();
         self.run(move |conn| {
             let mut stmt = match conn.prepare(
-                "SELECT DISTINCT viewed.hash, viewed.file_index, viewed.time_code \
+                "SELECT DISTINCT viewed.hash, viewed.file_index, viewed.time_code, \
+                        viewed.duration, viewed.watched \
                  FROM viewed JOIN torrent_links ON torrent_links.torrent_hash = viewed.hash \
-                 WHERE torrent_links.user_id = ?1",
+                 WHERE torrent_links.user_id = ?1 AND viewed.user_id = ?1",
             ) {
                 Ok(stmt) => stmt,
                 Err(_) => return vec![],
@@ -658,6 +740,8 @@ impl Storage {
                         row.get::<_, String>(0)?,
                         row.get::<_, i64>(1)? as usize,
                         row.get(2)?,
+                        row.get(3)?,
+                        row.get::<_, i64>(4)? != 0,
                     ))
                 })
                 .ok();
@@ -669,17 +753,32 @@ impl Storage {
         .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn mark_viewed(
         &self,
+        user_id: &str,
         hash: &str,
         file_index: usize,
         time_code: f64,
+        duration: f64,
+        watched: bool,
     ) -> Result<(), String> {
+        let user_id = user_id.to_owned();
         let hash = hash.to_owned();
         self.run(move |conn| {
             conn.execute(
-                "INSERT INTO viewed(hash,file_index,time_code) VALUES(?1,?2,?3) ON CONFLICT(hash,file_index) DO UPDATE SET time_code=excluded.time_code",
-                params![hash, file_index as i64, time_code],
+                "INSERT INTO viewed(user_id,hash,file_index,time_code,duration,watched) \
+                 VALUES(?1,?2,?3,?4,?5,?6) \
+                 ON CONFLICT(user_id,hash,file_index) DO UPDATE SET \
+                 time_code=excluded.time_code,duration=excluded.duration,watched=excluded.watched",
+                params![
+                    user_id,
+                    hash,
+                    file_index as i64,
+                    time_code,
+                    duration,
+                    if watched { 1 } else { 0 }
+                ],
             )
             .map_err(|e| e.to_string())?;
             Ok(())
@@ -687,12 +786,18 @@ impl Storage {
         .await
     }
 
-    pub async fn delete_viewed(&self, hash: &str, file_index: usize) -> Result<(), String> {
+    pub async fn delete_viewed(
+        &self,
+        user_id: &str,
+        hash: &str,
+        file_index: usize,
+    ) -> Result<(), String> {
+        let user_id = user_id.to_owned();
         let hash = hash.to_owned();
         self.run(move |conn| {
             conn.execute(
-                "DELETE FROM viewed WHERE hash = ?1 AND file_index = ?2",
-                params![hash, file_index as i64],
+                "DELETE FROM viewed WHERE user_id = ?1 AND hash = ?2 AND file_index = ?3",
+                params![user_id, hash, file_index as i64],
             )
             .map_err(|e| e.to_string())?;
             Ok(())
@@ -728,6 +833,8 @@ impl Storage {
                 params![username],
             )
             .map_err(|e| e.to_string())?;
+            tx.execute("DELETE FROM viewed WHERE user_id = ?1", params![username])
+                .map_err(|e| e.to_string())?;
             // Refcount counts link rows, so recompute it for every affected torrent.
             for hash in linked.iter().chain(owned.iter()) {
                 tx.execute(
@@ -790,6 +897,11 @@ impl Storage {
             let tx = conn.transaction().map_err(|e| e.to_string())?;
             tx.execute(
                 "DELETE FROM sessions WHERE lower(trim(username)) = 'local'",
+                [],
+            )
+            .map_err(|e| e.to_string())?;
+            tx.execute(
+                "DELETE FROM viewed WHERE lower(trim(user_id)) = 'local'",
                 [],
             )
             .map_err(|e| e.to_string())?;
@@ -1759,6 +1871,8 @@ mod tests {
                 UNIQUE(user_id, media_id, torrent_hash)
             );
             INSERT INTO users(username, password) VALUES ('admin', 'hash');
+            INSERT INTO torrents(hash, link, title) VALUES ('legacy-hash', 'magnet:?xt=urn:btih:legacy-hash', 'legacy');
+            INSERT INTO viewed(hash, file_index, time_code) VALUES ('legacy-hash', 1, 42.5);
             "#,
         )
         .unwrap();
@@ -1794,6 +1908,10 @@ mod tests {
         assert!(s.has_admin().await);
         let (_, _, role) = s.get_user("admin").await.unwrap();
         assert_eq!(role, "admin");
+        assert_eq!(
+            s.list_viewed("admin", "legacy-hash").await,
+            vec![(1, 42.5, 0.0, false)]
+        );
         drop(s);
 
         // Reopening must not fail or duplicate migration effects.
@@ -1905,13 +2023,34 @@ mod tests {
         item.tmdb_id = 1;
         s.create_media(&item).await.unwrap();
         s.link_torrent("user", "media", "torrent").await.unwrap();
-        s.mark_viewed("torrent", 2, 120.5).await.unwrap();
+        s.mark_viewed("user", "torrent", 2, 120.5, 300.0, false)
+            .await
+            .unwrap();
+        s.mark_viewed("other", "torrent", 2, 15.0, 300.0, false)
+            .await
+            .unwrap();
+        s.mark_viewed("user", "torrent", 3, 0.0, 300.0, true)
+            .await
+            .unwrap();
 
         assert_eq!(
             s.list_viewed_for_user("user").await,
-            vec![("torrent".to_string(), 2, 120.5)]
+            vec![
+                ("torrent".to_string(), 2, 120.5, 300.0, false),
+                ("torrent".to_string(), 3, 0.0, 300.0, true),
+            ]
         );
+        assert_eq!(
+            s.list_viewed("other", "torrent").await,
+            vec![(2, 15.0, 300.0, false)]
+        );
+        assert_eq!(
+            s.list_viewed("user", "torrent").await,
+            vec![(2, 120.5, 300.0, false), (3, 0.0, 300.0, true)]
+        );
+        // "other" has progress but no library link, so continue-watching skips it.
         assert!(s.list_viewed_for_user("other").await.is_empty());
+        assert!(s.list_viewed_for_user("nobody").await.is_empty());
     }
 
     #[tokio::test]

@@ -198,8 +198,9 @@ function playNext() {
 }
 
 function onEnded() {
-  // A finished file is no longer "in progress"; zero clears it from Continue Watching.
-  postProgress(0);
+  // A finished file is no longer "in progress"; mark it watched so it leaves
+  // Continue Watching even when the player never reported a duration.
+  postProgress(0, false, true);
   if (!nextFile.value) return;
   clearUpNext();
   upNextLeft.value = UP_NEXT_SECONDS;
@@ -354,12 +355,20 @@ async function loadStats() {
 
 // `keepalive` lets the request finish while the page is closing; a normal
 // request would be cancelled on unload.
-function postProgress(timeCode: number, keepalive = false) {
+function postProgress(timeCode: number, keepalive = false, watched = false) {
+  const v = videoEl.value;
+  const duration = v && Number.isFinite(v.duration) ? v.duration : 0;
   fetch(`${API_BASE}/viewed`, {
     method: "POST",
     credentials: "same-origin",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ hash: props.hash, file_index: props.fileId, time_code: timeCode }),
+    body: JSON.stringify({
+      hash: props.hash,
+      file_index: props.fileId,
+      time_code: timeCode,
+      duration,
+      watched,
+    }),
     keepalive,
   }).catch(() => {
     // progress is best-effort; the next save will retry

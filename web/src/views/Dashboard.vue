@@ -27,13 +27,25 @@
       </button>
       <p v-if="continueError && !collapsed.has('continue')" class="notice-error mb-2">{{ continueError }}</p>
       <HorizontalRow v-show="!collapsed.has('continue')">
-        <RouterLink v-for="m in continueWatching" :key="m.id" :to="continueTarget(m)"
-          class="min-w-[150px] max-w-[150px] flex-shrink-0 glass rounded-2xl overflow-hidden hover:scale-[1.02] transition">
-          <img v-if="m.poster" :src="m.poster" :alt="m.title" loading="lazy" class="w-full aspect-[2/3] object-cover" />
-          <div class="p-2">
-            <div class="font-medium text-xs">{{ m.title }}</div>
-          </div>
-        </RouterLink>
+        <div v-for="m in continueWatching" :key="m.id"
+          class="min-w-[150px] max-w-[150px] flex-shrink-0 relative group">
+          <RouterLink :to="continueTarget(m)"
+            class="block glass rounded-2xl overflow-hidden hover:scale-[1.02] transition">
+            <img v-if="m.poster" :src="m.poster" :alt="m.title" loading="lazy" class="w-full aspect-[2/3] object-cover" />
+            <div class="p-2">
+              <div class="font-medium text-xs">{{ m.title }}</div>
+            </div>
+          </RouterLink>
+          <button
+            v-if="m.resume_hash && m.resume_file_id"
+            type="button"
+            class="btn btn-danger btn-sm absolute top-1 right-1 opacity-100 md:opacity-0 md:group-hover:opacity-100 focus:opacity-100"
+            :aria-label="`Dismiss ${m.title} from Continue Watching`"
+            @click="dismissContinue(m)"
+          >
+            Dismiss
+          </button>
+        </div>
       </HorizontalRow>
     </section>
 
@@ -99,6 +111,17 @@ const collapsed = ref<Set<string>>(loadCollapsed());
 function continueTarget(m: any): string {
   if (!m.resume_hash || !m.resume_file_id) return `/media/${m.id}`;
   return `/media/${m.id}?play=${encodeURIComponent(m.resume_hash)}/${m.resume_file_id}`;
+}
+
+async function dismissContinue(m: any) {
+  if (!m.resume_hash || !m.resume_file_id) return;
+  continueError.value = "";
+  try {
+    await api(`/viewed/${m.resume_hash}/${m.resume_file_id}`, { method: "DELETE" });
+    continueWatching.value = continueWatching.value.filter((item: any) => item.id !== m.id);
+  } catch (e: any) {
+    continueError.value = e.message || "Failed to dismiss";
+  }
 }
 
 function toggle(key: string) {

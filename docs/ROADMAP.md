@@ -52,13 +52,13 @@ manage roles and credentials without touching the database.
 
 ### 3. Playback state and continuity — P1
 
-- [ ] Make playback progress per-user instead of global per torrent.
-- [ ] Add explicit watched/unwatched state instead of inferring completion from
+- [x] Make playback progress per-user instead of global per torrent.
+- [x] Add explicit watched/unwatched state instead of inferring completion from
       a time code.
-- [ ] Fix Continue Watching end detection, which currently compares seconds to
+- [x] Fix Continue Watching end detection, which currently compares seconds to
       bytes, and let users dismiss entries.
-- [ ] Add mark-watched/unwatched controls on media details, torrent details, and
-      Continue Watching.
+- [x] Add mark-watched/unwatched controls on media details and torrent details,
+      plus dismiss controls in Continue Watching.
 - [ ] P1 player polish: playback speed, Picture-in-Picture, keyboard shortcuts,
       remembered volume/subtitle choice, and saving progress on `pagehide`.
 

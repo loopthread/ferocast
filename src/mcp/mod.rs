@@ -103,7 +103,7 @@ fn tool_list() -> Value {
         {"name": "get_play_url", "description": "Play url", "inputSchema": {"type":"object","properties":{"hash":{"type":"string"},"file_id":{"type":"integer"}}, "required":["hash","file_id"]}},
         {"name": "get_playlist_url", "description": "Playlist url", "inputSchema": {"type":"object","properties":{"hash":{"type":"string"}}}},
         {"name": "list_viewed", "description": "List viewed", "inputSchema": {"type":"object","properties":{"hash":{"type":"string"}}, "required":["hash"]}},
-        {"name": "mark_viewed", "description": "Mark viewed", "inputSchema": {"type":"object","properties":{"hash":{"type":"string"},"file_index":{"type":"integer"},"time_code":{"type":"number"}}, "required":["hash","file_index"]}},
+        {"name": "mark_viewed", "description": "Mark viewed", "inputSchema": {"type":"object","properties":{"hash":{"type":"string"},"file_index":{"type":"integer"},"time_code":{"type":"number"},"duration":{"type":"number"},"watched":{"type":"boolean"}}, "required":["hash","file_index"]}},
         {"name": "unmark_viewed", "description": "Unmark viewed", "inputSchema": {"type":"object","properties":{"hash":{"type":"string"},"file_index":{"type":"integer"}}, "required":["hash","file_index"]}},
         {"name": "get_next_unwatched", "description": "Next unwatched", "inputSchema": {"type":"object","properties":{"category":{"type":"string"},"query":{"type":"string"},"hash":{"type":"string"}}}},
         {"name": "search_torrents", "description": "Search torrents", "inputSchema": {"type":"object","properties":{"query":{"type":"string"}}, "required":["query"]}}
@@ -266,7 +266,7 @@ async fn call_tool(
                 .get("hash")
                 .and_then(|v| v.as_str())
                 .ok_or("missing hash")?;
-            let v = state.torrents.list_viewed(hash).await;
+            let v = state.torrents.list_viewed(&user.username, hash).await;
             Ok(json!(v))
         }
         "mark_viewed" => {
@@ -283,13 +283,23 @@ async fn call_tool(
                 .get("time_code")
                 .and_then(|v| v.as_f64())
                 .unwrap_or(0.0);
+            let duration = args.get("duration").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let watched = args
+                .get("watched")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
             state
                 .torrents
-                .mark_viewed(crate::models::ViewedEntry {
-                    hash,
-                    file_index,
-                    time_code,
-                })
+                .mark_viewed(
+                    &user.username,
+                    crate::models::ViewedEntry {
+                        hash,
+                        file_index,
+                        time_code,
+                        duration,
+                        watched,
+                    },
+                )
                 .await;
             Ok(json!({"ok": true}))
         }
@@ -302,7 +312,10 @@ async fn call_tool(
                 .get("file_index")
                 .and_then(|v| v.as_u64())
                 .ok_or("missing file_index")? as usize;
-            state.torrents.unmark_viewed(hash, file_index).await;
+            state
+                .torrents
+                .unmark_viewed(&user.username, hash, file_index)
+                .await;
             Ok(json!({"ok": true}))
         }
         "get_next_unwatched" => {
@@ -326,9 +339,9 @@ async fn call_tool(
                 {
                     continue;
                 }
-                let viewed = state.torrents.list_viewed(&t.hash).await;
+                let viewed = state.torrents.list_viewed(&user.username, &t.hash).await;
                 for f in &t.files {
-                    if !viewed.iter().any(|v| v.file_index == f.id) {
+                    if !viewed.iter().any(|v| v.file_index == f.id && v.watched) {
                         return Ok(json!({
                             "hash": t.hash,
                             "file_id": f.id,

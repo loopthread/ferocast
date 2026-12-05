@@ -84,6 +84,12 @@ pub struct ViewedEntry {
     pub hash: String,
     pub file_index: usize,
     pub time_code: f64,
+    /// File duration in seconds, when the player reported it.
+    #[serde(default)]
+    pub duration: f64,
+    /// Explicitly marked as finished, independent of the saved position.
+    #[serde(default)]
+    pub watched: bool,
 }
 
 #[derive(ToSchema, Debug, Clone, Serialize, Deserialize, Default)]

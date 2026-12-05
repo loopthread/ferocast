@@ -129,11 +129,15 @@
                 <button @click="preloadFile(t.hash, f)" :disabled="preloading === `${t.hash}:${f.id}`" class="btn btn-secondary btn-sm">
                   {{ preloading === `${t.hash}:${f.id}` ? "Preloading." : "Preload" }}
                 </button>
+                <button @click="toggleWatched(t, f)" class="btn btn-secondary btn-sm">
+                  {{ isWatched(t.hash, f.id) ? "Mark unwatched" : "Mark watched" }}
+                </button>
                 <button @click="playFile(t.hash, f)" class="btn btn-accent btn-sm">Play</button>
               </div>
             </div>
             <div v-if="!videoFiles(t).length" class="help">No video files in this torrent.</div>
             <div v-if="hiddenFiles(t)" class="help">{{ hiddenFiles(t) }} non-video {{ hiddenFiles(t) === 1 ? "file is" : "files are" }} hidden.</div>
+            <p v-if="watchError" class="notice-error mt-2">{{ watchError }}</p>
             <div class="flex justify-end mt-2">
               <button @click="unlink(t.hash)" class="btn btn-danger btn-sm">Unlink</button>
             </div>
@@ -234,6 +238,9 @@ const addError = ref("");
 const adding = ref(false);
 // Saved playback positions in seconds, keyed by torrent hash and file id.
 const positions = ref<Record<string, Record<number, number>>>({});
+// Files explicitly marked watched, keyed by torrent hash.
+const watchedFiles = ref<Record<string, Set<number>>>({});
+const watchError = ref("");
 
 // Next-episode candidates come from the torrent that is currently playing.
 const playlist = computed<PlaylistFile[]>(() => {
@@ -301,6 +308,8 @@ async function load() {
   expanded.value = new Set();
   playing.value = null;
   positions.value = {};
+  watchedFiles.value = {};
+  watchError.value = "";
   try {
     let type = route.params.type as string | undefined;
     let id = route.params.id as string;
@@ -363,24 +372,60 @@ async function refreshMedia() {
 
 async function loadPositions() {
   const next: Record<string, Record<number, number>> = {};
+  const nextWatched: Record<string, Set<number>> = {};
   await Promise.all(
     (m.value?.linked_torrents || []).map(async (t: any) => {
       try {
-        const entries = await api<{ file_index: number; time_code: number }[]>(`/viewed/${t.hash}`);
+        const entries = await api<
+          { file_index: number; time_code: number; watched?: boolean }[]
+        >(`/viewed/${t.hash}`);
         next[t.hash] = Object.fromEntries(
           entries.filter((e) => e.time_code >= 5).map((e) => [e.file_index, e.time_code]),
         );
+        nextWatched[t.hash] = new Set(
+          entries.filter((e) => e.watched).map((e) => e.file_index),
+        );
       } catch {
         next[t.hash] = {};
+        nextWatched[t.hash] = new Set();
       }
     }),
   );
   positions.value = next;
+  watchedFiles.value = nextWatched;
 }
 
 function stoppedAt(hash: string, fileId: number): string | null {
+  if (isWatched(hash, fileId)) return null;
   const secs = positions.value[hash]?.[fileId];
   return secs ? formatTimecode(secs) : null;
+}
+
+function isWatched(hash: string, fileId: number): boolean {
+  return watchedFiles.value[hash]?.has(fileId) ?? false;
+}
+
+async function toggleWatched(t: any, f: { id: number }) {
+  watchError.value = "";
+  try {
+    if (isWatched(t.hash, f.id)) {
+      await api(`/viewed/${t.hash}/${f.id}`, { method: "DELETE" });
+    } else {
+      await api("/viewed", {
+        method: "POST",
+        body: JSON.stringify({
+          hash: t.hash,
+          file_index: f.id,
+          time_code: 0,
+          duration: 0,
+          watched: true,
+        }),
+      });
+    }
+    await loadPositions();
+  } catch (e: any) {
+    watchError.value = e.message || "Failed to update watched state";
+  }
 }
 
 async function addToLibrary() {

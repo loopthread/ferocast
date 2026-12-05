@@ -82,6 +82,8 @@ describe("PlayerModal progress", () => {
       hash: "h",
       file_index: 1,
       time_code: 42,
+      duration: 0,
+      watched: false,
     });
     w.unmount();
   });
@@ -105,7 +107,13 @@ describe("PlayerModal progress on close", () => {
     expect(call).toBeDefined();
     const init = call![1] as RequestInit;
     expect(init.keepalive).toBe(true);
-    expect(JSON.parse(init.body as string)).toEqual({ hash: "h", file_index: 2, time_code: 90 });
+    expect(JSON.parse(init.body as string)).toEqual({
+      hash: "h",
+      file_index: 2,
+      time_code: 90,
+      duration: 0,
+      watched: false,
+    });
     w.unmount();
   });
 });
@@ -422,6 +430,8 @@ describe("PlayerModal up next", () => {
       hash: "h",
       file_index: 1,
       time_code: 0,
+      duration: 0,
+      watched: true,
     });
     w.unmount();
   });

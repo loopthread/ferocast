@@ -514,7 +514,11 @@ pub async fn continue_watching(
     let tracked_hashes: Vec<String> = tracked_hashes.into_iter().collect();
     let mut viewed_by_hash: std::collections::HashMap<String, Vec<crate::models::ViewedEntry>> =
         std::collections::HashMap::new();
-    for entry in state.torrents.list_viewed_many(&tracked_hashes).await {
+    for entry in state
+        .torrents
+        .list_viewed_many(&user.username, &tracked_hashes)
+        .await
+    {
         viewed_by_hash
             .entry(entry.hash.clone())
             .or_default()
@@ -532,13 +536,15 @@ pub async fn continue_watching(
                 continue;
             };
             for v in viewed {
-                if v.time_code <= 0.0 {
+                if v.watched || v.time_code <= 0.0 {
                     continue;
                 }
-                let Some(file) = info.files.iter().find(|f| f.id == v.file_index) else {
+                if !info.files.iter().any(|f| f.id == v.file_index) {
                     continue;
-                };
-                if file.length > 0 && v.time_code >= file.length as f64 - 30.0 {
+                }
+                // Once the player reports a duration, treat a position near the
+                // end as finished. Legacy rows without a duration stay visible.
+                if v.duration > 0.0 && v.time_code >= v.duration - 30.0 {
                     continue;
                 }
                 resume = Some((h.clone(), v.file_index));

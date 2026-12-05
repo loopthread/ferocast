@@ -44,6 +44,10 @@ pub fn build(state: AppState) -> Router {
         .route("/play/{hash}/{id}", get(handlers::stream::play))
         .route("/subs/{hash}/{id}", get(handlers::subs::tracks))
         .route("/viewed/{hash}", get(handlers::viewed::list))
+        .route(
+            "/viewed/{hash}/{file_index}",
+            delete(handlers::viewed::unmark),
+        )
         .route("/viewed", post(handlers::viewed::mark))
         .route("/playlist/{*path}", get(handlers::playlist::one))
         .route("/playlist/all.m3u", get(handlers::playlist::all))

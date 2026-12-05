@@ -55,18 +55,18 @@ pub trait TorrentService: Send + Sync {
         file_id: usize,
         range: Option<ByteRange>,
     ) -> Result<StreamResponse, ServiceError>;
-    async fn list_viewed(&self, hash: &str) -> Vec<ViewedEntry>;
+    async fn list_viewed(&self, user_id: &str, hash: &str) -> Vec<ViewedEntry>;
     /// Batch form used by continue-watching. The default preserves service
     /// behavior for implementations that only have a per-torrent lookup.
-    async fn list_viewed_many(&self, hashes: &[String]) -> Vec<ViewedEntry> {
+    async fn list_viewed_many(&self, user_id: &str, hashes: &[String]) -> Vec<ViewedEntry> {
         let mut out = Vec::new();
         for hash in hashes {
-            out.extend(self.list_viewed(hash).await);
+            out.extend(self.list_viewed(user_id, hash).await);
         }
         out
     }
-    async fn mark_viewed(&self, entry: ViewedEntry);
-    async fn unmark_viewed(&self, hash: &str, file_index: usize);
+    async fn mark_viewed(&self, user_id: &str, entry: ViewedEntry);
+    async fn unmark_viewed(&self, user_id: &str, hash: &str, file_index: usize);
 }
 
 // Re-export for convenience.

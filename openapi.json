@@ -6,7 +6,7 @@
     "license": {
       "name": ""
     },
-    "version": "1.1.0"
+    "version": "1.2.0"
   },
   "paths": {
     "/api/v1/admin/backup": {
@@ -2068,6 +2068,42 @@
           }
         ]
       }
+    },
+    "/viewed/{hash}/{file_index}": {
+      "delete": {
+        "tags": [
+          "handlers::viewed"
+        ],
+        "operationId": "unmark",
+        "parameters": [
+          {
+            "name": "hash",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "file_index",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "404": {}
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
     }
   },
   "components": {
@@ -3292,6 +3328,11 @@
           "time_code"
         ],
         "properties": {
+          "duration": {
+            "type": "number",
+            "format": "double",
+            "description": "File duration in seconds, when the player reported it."
+          },
           "file_index": {
             "type": "integer",
             "minimum": 0
@@ -3302,6 +3343,10 @@
           "time_code": {
             "type": "number",
             "format": "double"
+          },
+          "watched": {
+            "type": "boolean",
+            "description": "Explicitly marked as finished, independent of the saved position."
           }
         }
       }

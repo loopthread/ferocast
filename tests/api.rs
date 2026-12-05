@@ -427,6 +427,37 @@ async fn viewed() {
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
+    let entries = body_json(res).await;
+    assert_eq!(entries[0]["file_index"], 1);
+    assert_eq!(entries[0]["time_code"], 12.5);
+    assert_eq!(entries[0]["watched"], false);
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .header("authorization", AUTH_HEADER)
+                .method("DELETE")
+                .uri(format!("/viewed/{hash}/1"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .header("authorization", AUTH_HEADER)
+                .uri(format!("/viewed/{hash}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(body_json(res).await.as_array().unwrap().len(), 0);
 
     let res = app
         .clone()
@@ -474,6 +505,91 @@ async fn viewed() {
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn playback_progress_is_per_user() {
+    let (app, storage) = app_with(AppSettings::default()).await;
+    let res = app
+        .clone()
+        .oneshot(json_req(
+            "POST",
+            "/api/v1/torrents",
+            "test-admin-token",
+            r#"{"link":"magnet:?xt=urn:btih:progress"}"#,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let hash = body_json(res).await["hash"].as_str().unwrap().to_string();
+
+    storage
+        .create_user("bob", &hash_password("pw").unwrap(), "user")
+        .await
+        .unwrap();
+    storage.create_session("bob-token", "bob", 0).await.unwrap();
+    storage
+        .create_media(&ferocast::storage::sqlite::SavedMedia {
+            id: "bob-m".into(),
+            user_id: "bob".into(),
+            tmdb_id: 1,
+            media_type: "movie".into(),
+            title: "Bob".into(),
+            overview: String::new(),
+            poster: String::new(),
+            backdrop: String::new(),
+            year: String::new(),
+            rating: 0.0,
+            tags: String::new(),
+            created_at: 0,
+        })
+        .await
+        .unwrap();
+    storage.link_torrent("bob", "bob-m", &hash).await.unwrap();
+
+    for (token, time) in [("test-admin-token", 10.0), ("bob-token", 20.0)] {
+        let res = app
+            .clone()
+            .oneshot(json_req(
+                "POST",
+                "/viewed",
+                token,
+                &format!(r#"{{"hash":"{hash}","file_index":1,"time_code":{time},"duration":100}}"#),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    }
+
+    for (token, want) in [("test-admin-token", 10.0), ("bob-token", 20.0)] {
+        let res = app
+            .clone()
+            .oneshot(get_req(&format!("/viewed/{hash}"), token))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(body_json(res).await[0]["time_code"], want);
+    }
+
+    // Clearing one user's position must not clear the other user's.
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .header("authorization", AUTH_HEADER)
+                .method("DELETE")
+                .uri(format!("/viewed/{hash}/1"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    let res = app
+        .oneshot(get_req(&format!("/viewed/{hash}"), "bob-token"))
+        .await
+        .unwrap();
+    assert_eq!(body_json(res).await[0]["time_code"], 20.0);
 }
 
 #[tokio::test]
@@ -907,7 +1023,7 @@ async fn continue_watching_resolves_the_resume_file() {
         .unwrap();
     assert_eq!(res.status(), StatusCode::CREATED);
 
-    let mark = |time: f64| {
+    let mark = |time: f64, duration: f64| {
         let app = app.clone();
         let hash = hash.clone();
         async move {
@@ -919,7 +1035,7 @@ async fn continue_watching_resolves_the_resume_file() {
                         .uri("/viewed")
                         .header("content-type", "application/json")
                         .body(Body::from(format!(
-                            r#"{{"hash":"{hash}","file_index":1,"time_code":{time}}}"#
+                            r#"{{"hash":"{hash}","file_index":1,"time_code":{time},"duration":{duration}}}"#
                         )))
                         .unwrap(),
                 )
@@ -949,7 +1065,7 @@ async fn continue_watching_resolves_the_resume_file() {
         }
     };
 
-    mark(12.5).await;
+    mark(12.5, 1024.0).await;
     let list = continue_list().await;
     assert_eq!(list.as_array().unwrap().len(), 1);
     assert_eq!(list[0]["id"], id.as_str());
@@ -957,7 +1073,7 @@ async fn continue_watching_resolves_the_resume_file() {
     assert_eq!(list[0]["resume_file_id"], 1);
 
     // A position near the end counts as finished and drops out of the list.
-    mark(1020.0).await;
+    mark(1020.0, 1024.0).await;
     assert_eq!(continue_list().await.as_array().unwrap().len(), 0);
 }
 

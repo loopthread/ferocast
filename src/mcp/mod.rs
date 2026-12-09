@@ -55,7 +55,7 @@ pub async fn handle(
         "initialize" => json!({
             "protocolVersion": "2024-11-05",
             "capabilities": {"tools": {}},
-            "serverInfo": {"name": "ferocast", "version": env!("CARGO_PKG_VERSION")}
+            "serverInfo": {"name": "ferocast", "version": crate::config::VERSION}
         }),
         "notifications/initialized" => json!(null),
         "tools/list" => json!({"tools": tool_list()}),
@@ -139,7 +139,7 @@ async fn call_tool(
                     }
                 }
             }
-            Ok(json!({"name":"ferocast","version":env!("CARGO_PKG_VERSION"),"settings":s}))
+            Ok(json!({"name":"ferocast","version":crate::config::VERSION,"settings":s}))
         }
         "list_torrents" => {
             let list = state.torrents.list().await;

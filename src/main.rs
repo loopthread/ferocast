@@ -35,7 +35,9 @@ async fn main() {
     let args = Args::parse();
 
     if args.update {
-        match ferocast::updater::run(&args.update_url, Some(args.data_dir())).await {
+        match ferocast::updater::run(&args.update_url, Some(args.data_dir()), args.update_channel)
+            .await
+        {
             Ok(()) => std::process::exit(0),
             Err(e) => {
                 eprintln!("ferocast: update failed: {e}");
@@ -45,9 +47,12 @@ async fn main() {
     }
 
     if args.update_check {
-        match ferocast::updater::check(&args.update_url, Some(args.data_dir())).await {
+        match ferocast::updater::check(&args.update_url, Some(args.data_dir()), args.update_channel)
+            .await
+        {
             Ok(info) => {
                 println!("current version: {}", info.current);
+                println!("channel:         {}", info.channel.as_str());
                 println!("latest version:  {}", info.latest);
                 if info.available {
                     println!("update available: yes");

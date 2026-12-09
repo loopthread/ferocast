@@ -86,7 +86,7 @@ pub async fn ready(State(state): State<AppState>) -> (StatusCode, Json<Ready>) {
 pub async fn echo() -> Json<serde_json::Value> {
     Json(serde_json::json!({
         "name": "ferocast",
-        "version": env!("CARGO_PKG_VERSION"),
+        "version": crate::config::VERSION,
         "api_version": API_VERSION,
         "uptime": uptime_secs()
     }))

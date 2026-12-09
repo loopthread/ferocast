@@ -7,6 +7,7 @@
 [![Loopthread activity](https://loopthread.dev/api/badge.svg)](https://loopthread.dev/)
 [![CI](https://github.com/loopthread/ferocast/actions/workflows/ci.yml/badge.svg)](https://github.com/loopthread/ferocast/actions/workflows/ci.yml)
 [![Release](https://github.com/loopthread/ferocast/actions/workflows/release.yml/badge.svg)](https://github.com/loopthread/ferocast/actions/workflows/release.yml)
+[![Unstable](https://github.com/loopthread/ferocast/actions/workflows/unstable.yml/badge.svg)](https://github.com/loopthread/ferocast/actions/workflows/unstable.yml)
 
 Ferocast is a self-hosted media library and BitTorrent streamer. Add torrents, organize movies and shows, and stream them in your browser from a single web interface.
 
@@ -125,6 +126,7 @@ ferocast [OPTIONS]
 --open                    Open the web UI in the default browser after startup
 --update-check            Check for an update and exit
 --update                  Apply an available update and exit
+--update-channel <CHANNEL> Release channel: stable or unstable (default: this build's channel)
 --update-url <URL>        Override the GitHub releases API endpoint
 ```
 
@@ -139,6 +141,7 @@ Enable HTTPS in the Admin Console. If certificate and key paths are left blank, 
 - **Backup** in the Admin Console downloads the SQLite database. The torrent cache is not included. Back up before upgrading.
 - **Restore** uploads and validates a database, then stages it for the next restart.
 - Updates are read from the project's GitHub releases, which include Linux, macOS, and Windows binaries. Standalone installs can run `ferocast --update-check` at any time; stop the server before running `ferocast --update`, which backs up the database to `ferocast.db.pre-update`, smoke-tests the downloaded binary, and replaces it after keeping a `.bak` copy (atomically on Unix; via a helper on Windows).
+- Stable builds follow stable releases. Unstable builds (published on every push to `main`) follow unstable pre-releases, and the channel is detected from the running binary. Pass `--update-channel stable` or `--update-channel unstable` to `--update`/`--update-check` to switch channels explicitly; switching installs the target channel's latest build even if it is a version downgrade.
 - Docker users should pull or rebuild the image rather than self-updating inside the container.
 
 ## Upgrading to 0.2

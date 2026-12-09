@@ -2,6 +2,15 @@
 
 All notable changes to Ferocast are documented here.
 
+## Unreleased
+
+### Added
+
+- Unstable builds: `.github/workflows/unstable.yml` publishes a prerelease on
+  every push to `main`, and the updater follows either the stable or unstable
+  channel. The channel is detected from the running binary and can be
+  overridden with `--update-channel`.
+
 ## 0.2.0
 
 ### Added

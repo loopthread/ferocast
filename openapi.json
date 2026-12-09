@@ -3221,6 +3221,7 @@
         "required": [
           "current",
           "latest",
+          "channel",
           "available",
           "checked_at"
         ],
@@ -3233,6 +3234,10 @@
           },
           "available": {
             "type": "boolean"
+          },
+          "channel": {
+            "type": "string",
+            "description": "Release channel used for this check (`stable` or `unstable`)."
           },
           "checked_at": {
             "type": "integer",

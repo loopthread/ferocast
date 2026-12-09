@@ -178,8 +178,9 @@
       <div class="border-t border-white/5 pt-4 space-y-3">
         <h2 class="section-title !mb-1">Updates</h2>
         <p class="help">
-          Checks the configured update URL for a newer release. Applying one still
-          requires stopping ferocast and running <code>ferocast --update</code>.
+          Checks the configured update URL for a newer release on this build's channel (stable or
+          unstable). Applying one still requires stopping ferocast and running
+          <code>ferocast --update</code>.
         </p>
         <div class="flex gap-2 flex-wrap">
           <button @click="checkForUpdates" :disabled="updateChecking" class="btn btn-primary">
@@ -188,7 +189,10 @@
           <button @click="downloadBackup" class="btn btn-secondary">Download backup</button>
         </div>
         <div v-if="updateStatus" class="text-sm space-y-1">
-          <div>Current: {{ updateStatus.current }} · Latest: {{ updateStatus.latest }}</div>
+          <div>
+            Channel: {{ updateStatus.channel }} · Current: {{ updateStatus.current }} · Latest:
+            {{ updateStatus.latest }}
+          </div>
           <div v-if="updateStatus.available" class="notice-warn">
             Update available: {{ updateStatus.asset_name || updateStatus.latest }}. Stop ferocast and
             run <code>ferocast --update</code>.

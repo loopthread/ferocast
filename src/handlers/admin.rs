@@ -20,6 +20,8 @@ use utoipa::ToSchema;
 pub struct UpdateStatus {
     pub current: String,
     pub latest: String,
+    /// Release channel used for this check (`stable` or `unstable`).
+    pub channel: String,
     pub available: bool,
     pub asset_name: Option<String>,
     /// Unix seconds when this result was fetched.
@@ -72,12 +74,13 @@ async fn cached_status(state: &AppState, force: bool) -> Result<UpdateStatus, Se
     let settings = state.settings.read().await.clone();
     let client = crate::http::client_with_timeout(&settings.proxy, Duration::from_secs(120))
         .map_err(|e| ServiceError::Internal(format!("cannot configure update client: {e}")))?;
-    let info = crate::updater::check_with_client(&state.update_url, &client)
+    let info = crate::updater::check_with_client(&state.update_url, &client, None)
         .await
         .map_err(ServiceError::Upstream)?;
     let status = UpdateStatus {
         current: info.current,
         latest: info.latest,
+        channel: info.channel.as_str().to_string(),
         available: info.available,
         asset_name: info.asset_name,
         checked_at: now_secs(),

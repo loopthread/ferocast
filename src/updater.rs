@@ -4,6 +4,7 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::config::UpdateChannel;
 use flate2::read::GzDecoder;
 use reqwest::Url;
 use semver::Version;
@@ -24,12 +25,11 @@ const MAX_RELEASE_PAGES: u32 = 20;
 /// GitHub rejects API requests that do not send a User-Agent.
 const USER_AGENT: &str = concat!("ferocast/", env!("CARGO_PKG_VERSION"));
 
-type ComparableVersion = Version;
-
 #[derive(Debug)]
 pub struct UpdateCheck {
     pub current: String,
     pub latest: String,
+    pub channel: UpdateChannel,
     pub available: bool,
     pub asset_name: Option<String>,
     pub asset_url: Option<String>,
@@ -64,7 +64,10 @@ struct GitHubAsset {
 /// Normalized release list used for version and asset selection.
 #[derive(Debug, Deserialize)]
 struct Manifest {
-    latest: String,
+    /// Highest published stable release, if any.
+    latest: Option<String>,
+    /// Highest published unstable build, if any.
+    unstable: Option<String>,
     releases: Vec<Release>,
 }
 
@@ -82,16 +85,22 @@ struct Asset {
     size: u64,
 }
 
-pub async fn check(update_url: &str, data_dir: Option<PathBuf>) -> Result<UpdateCheck, String> {
+pub async fn check(
+    update_url: &str,
+    data_dir: Option<PathBuf>,
+    channel: Option<UpdateChannel>,
+) -> Result<UpdateCheck, String> {
     let client = build_client(data_dir).await?;
-    check_with_client(update_url, &client).await
+    check_with_client(update_url, &client, channel).await
 }
 
 /// Checks for an update using a caller-supplied client. The web UI passes a
-/// client built from the current proxy settings.
+/// client built from the current proxy settings. `channel` defaults to the
+/// channel of the running binary.
 pub async fn check_with_client(
     update_url: &str,
     client: &reqwest::Client,
+    channel: Option<UpdateChannel>,
 ) -> Result<UpdateCheck, String> {
     let target = target_triple().ok_or_else(|| {
         format!(
@@ -103,7 +112,14 @@ pub async fn check_with_client(
     let base = Url::parse(update_url).map_err(|e| format!("invalid update URL: {e}"))?;
     let releases = fetch_releases(client, &base).await?;
     let manifest = manifest_from_releases(&releases, &base)?;
-    select_update(&manifest, env!("CARGO_PKG_VERSION"), target, archive_ext())
+    let channel = channel.unwrap_or_else(|| UpdateChannel::from_version(crate::config::VERSION));
+    select_update(
+        &manifest,
+        crate::config::VERSION,
+        target,
+        archive_ext(),
+        channel,
+    )
 }
 
 /// Fetches every release page from the GitHub releases API. Pages are requested
@@ -163,22 +179,34 @@ fn api_error(status: reqwest::StatusCode, bytes: &[u8]) -> String {
     }
 }
 
-/// Keeps published, stable releases whose tags are Ferocast versions. Relative
-/// download links are resolved against the API so the download step is unchanged.
+/// Keeps published releases whose tags are Ferocast versions. Stable releases
+/// and unstable pre-releases are tracked separately so each channel only sees
+/// its own line. Relative download links are resolved against the API so the
+/// download step is unchanged.
 fn manifest_from_releases(releases: &[GitHubRelease], base: &Url) -> Result<Manifest, String> {
     let mut entries = Vec::new();
-    let mut latest: Option<(ComparableVersion, String)> = None;
+    let mut latest: Option<(Version, String)> = None;
+    let mut unstable: Option<(Version, String)> = None;
     for release in releases {
-        if release.draft || release.prerelease || release.published_at.is_none() {
+        if release.draft || release.published_at.is_none() {
             continue;
         }
         let version = release
             .tag_name
             .strip_prefix('v')
             .unwrap_or(&release.tag_name);
-        let Ok(parsed) = ComparableVersion::parse(version) else {
+        let Ok(parsed) = Version::parse(version) else {
             continue;
         };
+        let is_unstable = parsed.pre.as_str().starts_with("unstable.");
+        // Ignore other pre-releases (and releases GitHub marks as prerelease
+        // unless they are one of our unstable builds).
+        if !parsed.pre.is_empty() && !is_unstable {
+            continue;
+        }
+        if release.prerelease && !is_unstable {
+            continue;
+        }
         let assets = release
             .assets
             .iter()
@@ -194,21 +222,28 @@ fn manifest_from_releases(releases: &[GitHubRelease], base: &Url) -> Result<Mani
                 })
             })
             .collect::<Result<Vec<_>, String>>()?;
-        if latest
+        let slot = if is_unstable {
+            &mut unstable
+        } else {
+            &mut latest
+        };
+        if slot
             .as_ref()
             .is_none_or(|(best, _)| parsed.cmp_precedence(best) == Ordering::Greater)
         {
-            latest = Some((parsed, version.to_string()));
+            *slot = Some((parsed, version.to_string()));
         }
         entries.push(Release {
             version: version.to_string(),
             assets,
         });
     }
-    let (_, latest) = latest
-        .ok_or_else(|| "no published GitHub releases are available for ferocast".to_string())?;
+    if latest.is_none() && unstable.is_none() {
+        return Err("no published GitHub releases are available for ferocast".to_string());
+    }
     Ok(Manifest {
-        latest,
+        latest: latest.map(|(_, version)| version),
+        unstable: unstable.map(|(_, version)| version),
         releases: entries,
     })
 }
@@ -218,15 +253,29 @@ fn select_update(
     current: &str,
     target: &str,
     ext: &str,
+    channel: UpdateChannel,
 ) -> Result<UpdateCheck, String> {
-    let latest_ver = ComparableVersion::parse(&manifest.latest)
-        .map_err(|error| format!("bad version: {error}"))?;
-    let current_ver = ComparableVersion::parse(current)
-        .map_err(|error| format!("bad current version: {error}"))?;
-    let available = latest_ver.cmp_precedence(&current_ver) == Ordering::Greater;
+    let latest =
+        match channel {
+            UpdateChannel::Stable => manifest.latest.as_deref().ok_or_else(|| {
+                "no published stable releases are available for ferocast".to_string()
+            })?,
+            UpdateChannel::Unstable => manifest.unstable.as_deref().ok_or_else(|| {
+                "no published unstable builds are available for ferocast".to_string()
+            })?,
+        };
+    let latest_ver = Version::parse(latest).map_err(|error| format!("bad version: {error}"))?;
+    let current_ver =
+        Version::parse(current).map_err(|error| format!("bad current version: {error}"))?;
+    // An explicit channel switch installs the target channel's latest build
+    // even when semver precedence calls it a downgrade (for example when
+    // leaving unstable for stable).
+    let switching = UpdateChannel::from_version(current) != channel;
+    let available = switching || latest_ver.cmp_precedence(&current_ver) == Ordering::Greater;
     let mut result = UpdateCheck {
         current: current.to_string(),
-        latest: manifest.latest.clone(),
+        latest: latest.to_string(),
+        channel,
         available,
         asset_name: None,
         asset_url: None,
@@ -237,18 +286,13 @@ fn select_update(
         return Ok(result);
     }
 
-    let canonical_name = format!("ferocast-{}-{}.{}", manifest.latest, target, ext);
-    let normalized_name = format!(
-        "ferocast-{}-{}.{}",
-        manifest.latest.replace('+', "-"),
-        target,
-        ext
-    );
+    let canonical_name = format!("ferocast-{latest}-{target}.{ext}");
+    let normalized_name = format!("ferocast-{}-{target}.{ext}", latest.replace('+', "-"));
     let release = manifest
         .releases
         .iter()
-        .find(|r| r.version == manifest.latest)
-        .ok_or_else(|| format!("manifest has no release entry for {}", manifest.latest))?;
+        .find(|r| r.version == latest)
+        .ok_or_else(|| format!("manifest has no release entry for {latest}"))?;
     let asset = release
         .assets
         .iter()
@@ -281,23 +325,28 @@ fn select_update(
     Ok(result)
 }
 
-pub async fn run(update_url: &str, data_dir: Option<PathBuf>) -> Result<(), String> {
+pub async fn run(
+    update_url: &str,
+    data_dir: Option<PathBuf>,
+    channel: Option<UpdateChannel>,
+) -> Result<(), String> {
     let _data_dir_lock = match data_dir.as_deref() {
         Some(dir) if dir.exists() => Some(crate::lock::acquire(dir)?),
         _ => None,
     };
     let exe =
         std::env::current_exe().map_err(|e| format!("cannot locate current executable: {e}"))?;
-    run_with_exe(&exe, update_url, data_dir).await
+    run_with_exe(&exe, update_url, data_dir, channel).await
 }
 
 async fn run_with_exe(
     exe: &Path,
     update_url: &str,
     data_dir: Option<PathBuf>,
+    channel: Option<UpdateChannel>,
 ) -> Result<(), String> {
     println!("ferocast self-update");
-    let info = check(update_url, data_dir.clone()).await?;
+    let info = check(update_url, data_dir.clone(), channel).await?;
 
     println!(
         "platform: {} ({})",
@@ -305,6 +354,7 @@ async fn run_with_exe(
         target_triple().unwrap_or("?")
     );
     println!("current version: {}", info.current);
+    println!("channel: {}", info.channel.as_str());
 
     if !info.available {
         println!("Already up to date ({}).", info.current);
@@ -710,35 +760,67 @@ mod tests {
     /// A deterministic version newer than the crate being tested, so release
     /// version bumps do not turn the update fixtures into "already current".
     fn newer_version() -> String {
-        let version = semver::Version::parse(env!("CARGO_PKG_VERSION")).unwrap();
+        let version = semver::Version::parse(crate::config::VERSION).unwrap();
         format!("{}.{}.0", version.major, version.minor + 1)
     }
 
-    fn test_manifest(latest: &str, target: &str, ext: &str, sha: &str, size: u64) -> Manifest {
-        let name = format!("ferocast-{latest}-{target}.{ext}");
+    fn test_manifest_entry(
+        version: &str,
+        target: &str,
+        ext: &str,
+        sha: &str,
+        size: u64,
+    ) -> serde_json::Value {
+        serde_json::json!({
+            "version": version,
+            "assets": [{
+                "name": format!("ferocast-{version}-{target}.{ext}"),
+                "url": "https://example.invalid/update",
+                "digest": format!("sha256:{sha}"),
+                "size": size,
+            }]
+        })
+    }
+
+    fn test_manifest_with(
+        latest: Option<&str>,
+        unstable: Option<&str>,
+        versions: &[&str],
+        target: &str,
+        ext: &str,
+        sha: &str,
+        size: u64,
+    ) -> Manifest {
         serde_json::from_value(serde_json::json!({
             "latest": latest,
-            "releases": [{
-                "version": latest,
-                "assets": [{
-                    "name": name,
-                    "url": "https://example.invalid/update",
-                    "digest": format!("sha256:{sha}"),
-                    "size": size,
-                }]
-            }]
+            "unstable": unstable,
+            "releases": versions
+                .iter()
+                .map(|version| test_manifest_entry(version, target, ext, sha, size))
+                .collect::<Vec<_>>(),
         }))
         .unwrap()
+    }
+
+    fn test_manifest(latest: &str, target: &str, ext: &str, sha: &str, size: u64) -> Manifest {
+        test_manifest_with(Some(latest), None, &[latest], target, ext, sha, size)
     }
 
     #[test]
     fn legacy_semver_build_metadata_does_not_affect_precedence() {
         let manifest = Manifest {
-            latest: "1.2.3+10".into(),
+            latest: Some("1.2.3+10".into()),
+            unstable: None,
             releases: vec![],
         };
-        let update =
-            select_update(&manifest, "1.2.3+2", "x86_64-unknown-linux-gnu", "tar.gz").unwrap();
+        let update = select_update(
+            &manifest,
+            "1.2.3+2",
+            "x86_64-unknown-linux-gnu",
+            "tar.gz",
+            UpdateChannel::Stable,
+        )
+        .unwrap();
         assert!(!update.available);
 
         let manifest = test_manifest(
@@ -748,8 +830,14 @@ mod tests {
             &"ab".repeat(32),
             123,
         );
-        let update =
-            select_update(&manifest, "1.2.3+10", "x86_64-unknown-linux-gnu", "tar.gz").unwrap();
+        let update = select_update(
+            &manifest,
+            "1.2.3+10",
+            "x86_64-unknown-linux-gnu",
+            "tar.gz",
+            UpdateChannel::Stable,
+        )
+        .unwrap();
         assert!(update.available);
     }
 
@@ -762,8 +850,14 @@ mod tests {
             &"ab".repeat(32),
             123,
         );
-        let update =
-            select_update(&manifest, "0.1.0", "x86_64-unknown-linux-gnu", "tar.gz").unwrap();
+        let update = select_update(
+            &manifest,
+            "0.1.0",
+            "x86_64-unknown-linux-gnu",
+            "tar.gz",
+            UpdateChannel::Stable,
+        )
+        .unwrap();
         assert!(update.available);
         assert_eq!(update.latest, "0.1.1");
         assert_eq!(
@@ -776,11 +870,18 @@ mod tests {
     #[test]
     fn reports_up_to_date_and_does_not_require_an_asset() {
         let manifest = Manifest {
-            latest: "0.1.0".into(),
+            latest: Some("0.1.0".into()),
+            unstable: None,
             releases: vec![],
         };
-        let update =
-            select_update(&manifest, "0.1.1", "x86_64-unknown-linux-gnu", "tar.gz").unwrap();
+        let update = select_update(
+            &manifest,
+            "0.1.1",
+            "x86_64-unknown-linux-gnu",
+            "tar.gz",
+            UpdateChannel::Stable,
+        )
+        .unwrap();
         assert!(!update.available);
         assert!(update.asset_name.is_none());
     }
@@ -788,8 +889,14 @@ mod tests {
     #[test]
     fn rejects_missing_platform_asset() {
         let manifest = test_manifest("0.1.1", "other-target", "tar.gz", &"ab".repeat(32), 123);
-        let err =
-            select_update(&manifest, "0.1.0", "x86_64-unknown-linux-gnu", "tar.gz").unwrap_err();
+        let err = select_update(
+            &manifest,
+            "0.1.0",
+            "x86_64-unknown-linux-gnu",
+            "tar.gz",
+            UpdateChannel::Stable,
+        )
+        .unwrap_err();
         assert!(err.contains("no matching asset"));
     }
 
@@ -797,7 +904,7 @@ mod tests {
     fn rejects_bad_checksum_and_oversized_asset() {
         let bad_sha = test_manifest("0.1.1", "target", "tar.gz", "not-a-checksum", 123);
         assert!(
-            select_update(&bad_sha, "0.1.0", "target", "tar.gz")
+            select_update(&bad_sha, "0.1.0", "target", "tar.gz", UpdateChannel::Stable)
                 .unwrap_err()
                 .contains("invalid sha256")
         );
@@ -809,10 +916,168 @@ mod tests {
             MAX_UPDATE_BYTES + 1,
         );
         assert!(
-            select_update(&too_big, "0.1.0", "target", "tar.gz")
+            select_update(&too_big, "0.1.0", "target", "tar.gz", UpdateChannel::Stable)
                 .unwrap_err()
                 .contains("outside the allowed range")
         );
+    }
+
+    #[test]
+    fn stable_channel_ignores_unstable_releases() {
+        let unstable = "0.9.0-unstable.20261209.42";
+        let manifest = test_manifest_with(
+            Some("0.2.0"),
+            Some(unstable),
+            &["0.2.0", unstable],
+            "x86_64-unknown-linux-gnu",
+            "tar.gz",
+            &"ab".repeat(32),
+            123,
+        );
+        let update = select_update(
+            &manifest,
+            "0.1.0",
+            "x86_64-unknown-linux-gnu",
+            "tar.gz",
+            UpdateChannel::Stable,
+        )
+        .unwrap();
+        assert_eq!(update.latest, "0.2.0");
+        assert_eq!(
+            update.asset_name.as_deref(),
+            Some("ferocast-0.2.0-x86_64-unknown-linux-gnu.tar.gz")
+        );
+    }
+
+    #[test]
+    fn keeps_unstable_prereleases_out_of_the_stable_channel() {
+        let unstable = "0.3.0-unstable.20261209.42";
+        let mut release = api_release(
+            &format!("v{unstable}"),
+            vec![api_asset(
+                &format!("ferocast-{unstable}-x86_64-unknown-linux-gnu.tar.gz"),
+                123,
+            )],
+        );
+        release["prerelease"] = serde_json::json!(true);
+        let releases = releases_from(serde_json::Value::Array(vec![
+            api_release(
+                "v0.2.0",
+                vec![api_asset(
+                    "ferocast-0.2.0-x86_64-unknown-linux-gnu.tar.gz",
+                    123,
+                )],
+            ),
+            release,
+        ]));
+        let manifest = manifest_from_releases(&releases, &api_base()).unwrap();
+        assert_eq!(manifest.latest.as_deref(), Some("0.2.0"));
+        assert_eq!(manifest.unstable.as_deref(), Some(unstable));
+
+        let update = select_update(
+            &manifest,
+            "0.3.0-unstable.20261208.7",
+            "x86_64-unknown-linux-gnu",
+            "tar.gz",
+            UpdateChannel::Unstable,
+        )
+        .unwrap();
+        assert!(update.available);
+        assert_eq!(update.latest, unstable);
+    }
+
+    #[test]
+    fn unstable_channel_selects_the_newest_unstable() {
+        let target = "x86_64-unknown-linux-gnu";
+        let older = "0.2.0-unstable.20261208.7";
+        let newer = "0.2.0-unstable.20261209.8";
+        let manifest = test_manifest_with(
+            Some("0.2.0"),
+            Some(newer),
+            &["0.2.0", older, newer],
+            target,
+            "tar.gz",
+            &"ab".repeat(32),
+            123,
+        );
+        let update =
+            select_update(&manifest, older, target, "tar.gz", UpdateChannel::Unstable).unwrap();
+        assert!(update.available);
+        assert_eq!(update.latest, newer);
+        assert_eq!(
+            update.asset_name.as_deref(),
+            Some(&format!("ferocast-{newer}-{target}.tar.gz")[..])
+        );
+    }
+
+    #[test]
+    fn unstable_channel_offers_a_switch_from_stable() {
+        let unstable = "0.2.0-unstable.20261209.42";
+        let manifest = test_manifest_with(
+            Some("0.2.0"),
+            Some(unstable),
+            &["0.2.0", unstable],
+            "x86_64-unknown-linux-gnu",
+            "tar.gz",
+            &"ab".repeat(32),
+            123,
+        );
+        // The unstable sorts below the stable 0.2.0 by semver precedence, but
+        // switching channels should still install it.
+        let update = select_update(
+            &manifest,
+            "0.2.0",
+            "x86_64-unknown-linux-gnu",
+            "tar.gz",
+            UpdateChannel::Unstable,
+        )
+        .unwrap();
+        assert!(update.available);
+        assert_eq!(update.channel, UpdateChannel::Unstable);
+    }
+
+    #[test]
+    fn stable_channel_offers_a_switch_back_from_unstable() {
+        let unstable = "0.2.0-unstable.20261209.42";
+        let manifest = test_manifest_with(
+            Some("0.2.0"),
+            Some(unstable),
+            &["0.2.0", unstable],
+            "x86_64-unknown-linux-gnu",
+            "tar.gz",
+            &"ab".repeat(32),
+            123,
+        );
+        let update = select_update(
+            &manifest,
+            unstable,
+            "x86_64-unknown-linux-gnu",
+            "tar.gz",
+            UpdateChannel::Stable,
+        )
+        .unwrap();
+        assert!(update.available);
+        assert_eq!(update.latest, "0.2.0");
+    }
+
+    #[test]
+    fn unstable_channel_reports_when_no_unstable_exists() {
+        let manifest = test_manifest(
+            "0.2.0",
+            "x86_64-unknown-linux-gnu",
+            "tar.gz",
+            &"ab".repeat(32),
+            123,
+        );
+        let err = select_update(
+            &manifest,
+            "0.2.0-unstable.20261209.42",
+            "x86_64-unknown-linux-gnu",
+            "tar.gz",
+            UpdateChannel::Unstable,
+        )
+        .unwrap_err();
+        assert!(err.contains("no published unstable"), "{err}");
     }
 
     fn tar_gz(entries: &[(&str, &[u8])]) -> Vec<u8> {
@@ -1047,9 +1312,16 @@ mod tests {
         ]));
 
         let manifest = manifest_from_releases(&releases, &api_base()).unwrap();
-        assert_eq!(manifest.latest, "0.2.0");
-        let update =
-            select_update(&manifest, "0.1.0", "x86_64-unknown-linux-gnu", "tar.gz").unwrap();
+        assert_eq!(manifest.latest.as_deref(), Some("0.2.0"));
+        assert!(manifest.unstable.is_none());
+        let update = select_update(
+            &manifest,
+            "0.1.0",
+            "x86_64-unknown-linux-gnu",
+            "tar.gz",
+            UpdateChannel::Stable,
+        )
+        .unwrap();
         assert!(update.available);
         assert_eq!(
             update.asset_name.as_deref(),
@@ -1067,8 +1339,14 @@ mod tests {
             )],
         )]));
         let manifest = manifest_from_releases(&releases, &api_base()).unwrap();
-        let update =
-            select_update(&manifest, "0.1.0", "x86_64-unknown-linux-gnu", "tar.gz").unwrap();
+        let update = select_update(
+            &manifest,
+            "0.1.0",
+            "x86_64-unknown-linux-gnu",
+            "tar.gz",
+            UpdateChannel::Stable,
+        )
+        .unwrap();
         assert_eq!(
             update.asset_url.as_deref(),
             Some("https://api.github.com/download")
@@ -1102,7 +1380,7 @@ mod tests {
         }]);
         let releases = releases_from(sample);
         let manifest = manifest_from_releases(&releases, &api_base()).unwrap();
-        assert_eq!(manifest.latest, "1.2.3");
+        assert_eq!(manifest.latest.as_deref(), Some("1.2.3"));
         assert_eq!(manifest.releases[0].assets[0].size, 12345678);
         let expected = format!("sha256:{hex}");
         assert_eq!(
@@ -1146,8 +1424,14 @@ mod tests {
             }]
         }]));
         let manifest = manifest_from_releases(&releases, &api_base()).unwrap();
-        let update =
-            select_update(&manifest, "1.0.0", "x86_64-unknown-linux-gnu", "tar.gz").unwrap();
+        let update = select_update(
+            &manifest,
+            "1.0.0",
+            "x86_64-unknown-linux-gnu",
+            "tar.gz",
+            UpdateChannel::Stable,
+        )
+        .unwrap();
         assert_eq!(update.expected_sha.as_deref(), Some(hex));
     }
 
@@ -1200,14 +1484,14 @@ mod tests {
             .unwrap();
         assert_eq!(releases.len(), RELEASE_PAGE_SIZE as usize + 1);
         let manifest = manifest_from_releases(&releases, &base).unwrap();
-        assert_eq!(manifest.latest, "0.1.0");
+        assert_eq!(manifest.latest.as_deref(), Some("0.1.0"));
         server.abort();
     }
 
     #[tokio::test]
     async fn checks_against_local_manifest() {
         let (endpoint, server) = test_server().await;
-        let update = check(&endpoint, None).await.unwrap();
+        let update = check(&endpoint, None, None).await.unwrap();
         assert!(update.available);
         assert_eq!(update.latest, newer_version());
         assert!(update.asset_name.unwrap().contains(&newer_version()));
@@ -1221,7 +1505,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let exe = dir.path().join("ferocast");
         fs::write(&exe, b"old binary").unwrap();
-        run_with_exe(&exe, &endpoint, None).await.unwrap();
+        run_with_exe(&exe, &endpoint, None, None).await.unwrap();
         assert_eq!(fs::read(&exe).unwrap(), b"new binary");
         assert_eq!(fs::read(exe.with_extension("bak")).unwrap(), b"old binary");
         server.abort();
@@ -1245,7 +1529,7 @@ mod tests {
         let exe = dir.path().join("ferocast");
         fs::write(&exe, b"old binary").unwrap();
 
-        run_with_exe(&exe, &endpoint, Some(data_dir.clone()))
+        run_with_exe(&exe, &endpoint, Some(data_dir.clone()), None)
             .await
             .unwrap();
 

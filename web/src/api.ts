@@ -72,6 +72,7 @@ export type Torrent = {
 export type UpdateStatus = {
   current: string;
   latest: string;
+  channel: string;
   available: boolean;
   asset_name: string | null;
   checked_at: number;

@@ -24,6 +24,8 @@ const RELEASE_PAGE_SIZE: u32 = 100;
 const MAX_RELEASE_PAGES: u32 = 20;
 /// GitHub rejects API requests that do not send a User-Agent.
 const USER_AGENT: &str = concat!("ferocast/", env!("CARGO_PKG_VERSION"));
+/// Release manifest attached by the shared publish workflow.
+const MANIFEST_ASSET: &str = "manifest.json";
 
 #[derive(Debug)]
 pub struct UpdateCheck {
@@ -42,6 +44,8 @@ pub struct UpdateCheck {
 struct GitHubRelease {
     tag_name: String,
     #[serde(default)]
+    name: String,
+    #[serde(default)]
     draft: bool,
     #[serde(default)]
     prerelease: bool,
@@ -49,6 +53,9 @@ struct GitHubRelease {
     published_at: Option<String>,
     #[serde(default)]
     assets: Vec<GitHubAsset>,
+    /// Version from the release's manifest.json, filled in after fetching it.
+    #[serde(skip)]
+    manifest_version: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -59,6 +66,27 @@ struct GitHubAsset {
     #[serde(default)]
     digest: Option<String>,
     browser_download_url: String,
+    /// sha256/size from the release's manifest.json, filled in after fetching it.
+    #[serde(skip)]
+    manifest_sha256: Option<String>,
+    #[serde(skip)]
+    manifest_size: Option<u64>,
+}
+
+/// The release manifest published by the shared loopthread/.github workflow.
+#[derive(Deserialize)]
+struct ReleaseManifest {
+    version: String,
+    #[serde(default)]
+    assets: Vec<ManifestAsset>,
+}
+
+#[derive(Deserialize)]
+struct ManifestAsset {
+    name: String,
+    sha256: String,
+    #[serde(default)]
+    size: u64,
 }
 
 /// Normalized release list used for version and asset selection.
@@ -110,7 +138,9 @@ pub async fn check_with_client(
         )
     })?;
     let base = Url::parse(update_url).map_err(|e| format!("invalid update URL: {e}"))?;
-    let releases = fetch_releases(client, &base).await?;
+    let mut releases = fetch_releases(client, &base).await?;
+    let manifest = manifest_from_releases(&releases, &base)?;
+    apply_release_manifests(client, &base, &mut releases, &manifest).await?;
     let manifest = manifest_from_releases(&releases, &base)?;
     let channel = channel.unwrap_or_else(|| UpdateChannel::from_version(crate::config::VERSION));
     select_update(
@@ -180,9 +210,10 @@ fn api_error(status: reqwest::StatusCode, bytes: &[u8]) -> String {
 }
 
 /// Keeps published releases whose tags are Ferocast versions. Stable releases
-/// and unstable pre-releases are tracked separately so each channel only sees
-/// its own line. Relative download links are resolved against the API so the
-/// download step is unchanged.
+/// and unstable builds are tracked separately so each channel only sees its
+/// own line. The moving `unstable` release is versioned from its manifest or
+/// title because its tag is not a version. Relative download links are
+/// resolved against the API so the download step is unchanged.
 fn manifest_from_releases(releases: &[GitHubRelease], base: &Url) -> Result<Manifest, String> {
     let mut entries = Vec::new();
     let mut latest: Option<(Version, String)> = None;
@@ -191,14 +222,24 @@ fn manifest_from_releases(releases: &[GitHubRelease], base: &Url) -> Result<Mani
         if release.draft || release.published_at.is_none() {
             continue;
         }
-        let version = release
+        let moving = release.tag_name == "unstable";
+        let mut version = release
             .tag_name
             .strip_prefix('v')
-            .unwrap_or(&release.tag_name);
-        let Ok(parsed) = Version::parse(version) else {
+            .unwrap_or(&release.tag_name)
+            .to_string();
+        if moving
+            && let Some(stamped) = release
+                .manifest_version
+                .clone()
+                .or_else(|| unstable_title_version(release))
+        {
+            version = stamped;
+        }
+        let Ok(parsed) = Version::parse(&version) else {
             continue;
         };
-        let is_unstable = parsed.pre.as_str().starts_with("unstable.");
+        let is_unstable = moving || parsed.pre.as_str().starts_with("unstable.");
         // Ignore other pre-releases (and releases GitHub marks as prerelease
         // unless they are one of our unstable builds).
         if !parsed.pre.is_empty() && !is_unstable {
@@ -214,11 +255,18 @@ fn manifest_from_releases(releases: &[GitHubRelease], base: &Url) -> Result<Mani
                 let url = base.join(&asset.browser_download_url).map_err(|e| {
                     format!("asset {} has an invalid download URL: {e}", asset.name)
                 })?;
+                // manifest.json is authoritative when present; GitHub's
+                // per-asset digest is the fallback for older releases.
+                let digest = asset
+                    .manifest_sha256
+                    .as_ref()
+                    .map(|sha| format!("sha256:{sha}"))
+                    .or_else(|| asset.digest.clone());
                 Ok(Asset {
                     name: asset.name.clone(),
                     url: url.to_string(),
-                    digest: asset.digest.clone(),
-                    size: asset.size,
+                    digest,
+                    size: asset.manifest_size.unwrap_or(asset.size),
                 })
             })
             .collect::<Result<Vec<_>, String>>()?;
@@ -231,12 +279,9 @@ fn manifest_from_releases(releases: &[GitHubRelease], base: &Url) -> Result<Mani
             .as_ref()
             .is_none_or(|(best, _)| parsed.cmp_precedence(best) == Ordering::Greater)
         {
-            *slot = Some((parsed, version.to_string()));
+            *slot = Some((parsed, version.clone()));
         }
-        entries.push(Release {
-            version: version.to_string(),
-            assets,
-        });
+        entries.push(Release { version, assets });
     }
     if latest.is_none() && unstable.is_none() {
         return Err("no published GitHub releases are available for ferocast".to_string());
@@ -246,6 +291,86 @@ fn manifest_from_releases(releases: &[GitHubRelease], base: &Url) -> Result<Mani
         unstable: unstable.map(|(_, version)| version),
         releases: entries,
     })
+}
+
+/// Reads the stamped version from the moving `unstable` release title,
+/// e.g. `v0.2.0-unstable.20261209.abc1234`.
+fn unstable_title_version(release: &GitHubRelease) -> Option<String> {
+    let name = release.name.trim();
+    let version = name.strip_prefix('v').unwrap_or(name);
+    let parsed = Version::parse(version).ok()?;
+    if parsed.pre.as_str().starts_with("unstable.") {
+        Some(version.to_string())
+    } else {
+        None
+    }
+}
+
+/// Fetches manifest.json for the releases that will be selected and attaches
+/// its version and checksums. Releases without a manifest (older builds) keep
+/// their tag/title metadata and GitHub asset digests.
+async fn apply_release_manifests(
+    client: &reqwest::Client,
+    base: &Url,
+    releases: &mut [GitHubRelease],
+    manifest: &Manifest,
+) -> Result<(), String> {
+    for release in releases.iter_mut() {
+        if release.draft || release.published_at.is_none() {
+            continue;
+        }
+        let wanted = release.tag_name == "unstable"
+            || manifest
+                .latest
+                .as_deref()
+                .is_some_and(|version| release.tag_name == format!("v{version}"));
+        if !wanted {
+            continue;
+        }
+        let Some(asset) = release
+            .assets
+            .iter()
+            .find(|asset| asset.name == MANIFEST_ASSET)
+        else {
+            continue;
+        };
+        let url = base
+            .join(&asset.browser_download_url)
+            .map_err(|e| format!("asset {} has an invalid download URL: {e}", asset.name))?;
+        let release_manifest = fetch_manifest(client, &url).await?;
+        release.manifest_version = Some(release_manifest.version);
+        for asset in &mut release.assets {
+            if let Some(entry) = release_manifest
+                .assets
+                .iter()
+                .find(|entry| entry.name == asset.name)
+            {
+                asset.manifest_sha256 = Some(entry.sha256.to_lowercase());
+                asset.manifest_size = Some(entry.size);
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn fetch_manifest(client: &reqwest::Client, url: &Url) -> Result<ReleaseManifest, String> {
+    let resp = client
+        .get(url.clone())
+        .header(reqwest::header::USER_AGENT, USER_AGENT)
+        .send()
+        .await
+        .map_err(|e| format!("release manifest request failed: {}", e.without_url()))?;
+    let status = resp.status();
+    let bytes = read_limited(resp, MAX_API_RESPONSE_BYTES, "release manifest").await?;
+    if !status.is_success() {
+        return Err(format!("release manifest returned {status}"));
+    }
+    let manifest: ReleaseManifest =
+        serde_json::from_slice(&bytes).map_err(|e| format!("invalid release manifest: {e}"))?;
+    if manifest.version.trim().is_empty() {
+        return Err("release manifest has no version".into());
+    }
+    Ok(manifest)
 }
 
 fn select_update(
@@ -1485,6 +1610,96 @@ mod tests {
         assert_eq!(releases.len(), RELEASE_PAGE_SIZE as usize + 1);
         let manifest = manifest_from_releases(&releases, &base).unwrap();
         assert_eq!(manifest.latest.as_deref(), Some("0.1.0"));
+        server.abort();
+    }
+
+    #[test]
+    fn versions_the_moving_unstable_release_from_its_title() {
+        let stamped = "0.2.0-unstable.20261209.abc1234";
+        let mut release = api_release(
+            "unstable",
+            vec![api_asset(
+                &format!("ferocast-{stamped}-x86_64-unknown-linux-gnu.tar.gz"),
+                123,
+            )],
+        );
+        release["name"] = serde_json::json!(format!("v{stamped}"));
+        release["prerelease"] = serde_json::json!(true);
+        let releases = releases_from(serde_json::Value::Array(vec![release]));
+
+        let manifest = manifest_from_releases(&releases, &api_base()).unwrap();
+        assert_eq!(manifest.unstable.as_deref(), Some(stamped));
+        let update = select_update(
+            &manifest,
+            "0.2.0-unstable.20261208.zzz9999",
+            "x86_64-unknown-linux-gnu",
+            "tar.gz",
+            UpdateChannel::Unstable,
+        )
+        .unwrap();
+        assert!(update.available);
+        assert_eq!(
+            update.asset_name.as_deref(),
+            Some(&format!("ferocast-{stamped}-x86_64-unknown-linux-gnu.tar.gz")[..])
+        );
+    }
+
+    #[tokio::test]
+    async fn reads_version_and_checksum_from_manifest_json() {
+        let target = target_triple().unwrap();
+        let ext = archive_ext();
+        let version = "9.9.9";
+        let name = format!("ferocast-{version}-{target}.{ext}");
+        let sha = "ab".repeat(32);
+        let api = serde_json::Value::Array(vec![api_release(
+            &format!("v{version}"),
+            vec![
+                api_asset_with_url(&name, 123, "/download/binary"),
+                api_asset_with_url(MANIFEST_ASSET, 10, "/download/manifest.json"),
+            ],
+        )])
+        .to_string();
+        let manifest = serde_json::json!({
+            "schemaVersion": 1,
+            "app": "ferocast",
+            "version": version,
+            "channel": "stable",
+            "tag": format!("v{version}"),
+            "commit": "0123456789abcdef0123456789abcdef01234567",
+            "publishedAt": "2026-12-09T12:00:00Z",
+            "assets": [{"name": name, "sha256": sha, "size": 123}],
+        })
+        .to_string();
+        let app = Router::new()
+            .route(
+                "/releases",
+                get(move || {
+                    let body = api.clone();
+                    async move { body }
+                }),
+            )
+            .route(
+                "/download/manifest.json",
+                get(move || {
+                    let body = manifest.clone();
+                    async move { body }
+                }),
+            )
+            .route("/download/binary", get(|| async { "binary" }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let endpoint = format!("http://{addr}/releases");
+        let update = check(&endpoint, None, Some(UpdateChannel::Stable))
+            .await
+            .unwrap();
+        assert!(update.available);
+        assert_eq!(update.latest, version);
+        assert_eq!(update.expected_sha.as_deref(), Some(sha.as_str()));
+        assert_eq!(update.expected_size, Some(123));
         server.abort();
     }
 

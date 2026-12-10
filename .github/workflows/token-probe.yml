@@ -1,0 +1,42 @@
+name: Token probe
+
+# Temporary diagnostic: checks whether RELEASE_TOKEN can write git refs
+# (the Contents permission release creation needs), then cleans up.
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Probe token permissions
+        env:
+          TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          echo "GET releases:"
+          curl -sS -o /dev/null -w "HTTP %{http_code}\n" \
+            -H "Authorization: Bearer $TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/$REPO/releases"
+          echo "POST git ref (needs Contents write):"
+          curl -sS -w "\nHTTP %{http_code}\n" -X POST \
+            -H "Authorization: Bearer $TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/$REPO/git/refs" \
+            -d "{\"ref\":\"refs/tags/token-probe\",\"sha\":\"$SHA\"}"
+          echo "DELETE probe ref:"
+          curl -sS -o /dev/null -w "HTTP %{http_code}\n" -X DELETE \
+            -H "Authorization: Bearer $TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/$REPO/git/refs/tags/token-probe"
+          echo "whoami:"
+          curl -sS -H "Authorization: Bearer $TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/user" | head -c 300; echo

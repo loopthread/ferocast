@@ -11,6 +11,20 @@ All notable changes to Ferocast are documented here.
   channel. The channel is detected from the running binary and can be
   overridden with `--update-channel`.
 
+## 0.1.0 (2026-12-10)
+
+
+### Features
+
+* **release:** use shared automation and manifests ([4c9090e](https://github.com/loopthread/ferocast/commit/4c9090e938566307e20aff2ba59b6b2cbb9db1cc))
+* **release:** use shared automation and manifests ([75504f3](https://github.com/loopthread/ferocast/commit/75504f32466dbb7409a157391367b70cd24ba742))
+
+
+### Bug Fixes
+
+* **ci:** store Cargo.lock with LF line endings ([64d724d](https://github.com/loopthread/ferocast/commit/64d724d615f44adf75437f145552b28d7166f688))
+* **ci:** store Cargo.lock with LF line endings ([71ac22b](https://github.com/loopthread/ferocast/commit/71ac22bbf06b28d3e2a309cb631c97380e55fe0a))
+
 ## 0.2.0
 
 ### Added

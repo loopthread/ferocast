@@ -173,4 +173,4 @@ The HTTP API is versioned independently from the server release. The committed [
 
 ## Development
 
-Pull requests and pushes to `main` run the test suite and OpenAPI contract checks in GitHub Actions. See [AGENTS.md](AGENTS.md) for build order, tests, release steps, architecture, and repository-specific gotchas, [docs/ROADMAP.md](docs/ROADMAP.md) for the 0.2 plan, [docs/SMOKE_TESTS.md](docs/SMOKE_TESTS.md) for the manual release checklist, and [CHANGELOG.md](CHANGELOG.md) for release notes.
+Pull requests and pushes to `main` run the test suite and OpenAPI contract checks in GitHub Actions. See [AGENTS.md](AGENTS.md) for build order, tests, release steps, architecture, and repository-specific gotchas, [docs/ROADMAP.md](docs/ROADMAP.md) for the roadmap, [docs/SMOKE_TESTS.md](docs/SMOKE_TESTS.md) for the manual release checklist, and [CHANGELOG.md](CHANGELOG.md) for release notes.

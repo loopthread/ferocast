@@ -13,7 +13,8 @@
           "path": "web/package.json",
           "jsonpath": "$.version"
         }
-      ]
+      ],
+      "include-component-in-tag": false
     }
   }
 }

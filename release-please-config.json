@@ -1,0 +1,19 @@
+{
+  "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
+  "bootstrap-sha": "ace94284c81c2373baef3fcc8036d43cb894639f",
+  "bump-minor-pre-major": true,
+  "packages": {
+    ".": {
+      "release-type": "rust",
+      "package-name": "ferocast",
+      "changelog-path": "CHANGELOG.md",
+      "extra-files": [
+        {
+          "type": "json",
+          "path": "web/package.json",
+          "jsonpath": "$.version"
+        }
+      ]
+    }
+  }
+}

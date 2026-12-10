@@ -24,8 +24,8 @@ jobs:
       version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
-      - id: version
-        name: Compute the unstable version
+      - id: base
+        name: Read the base version
         run: |
           base="$(python3 - <<'PY'
           import pathlib, tomllib
@@ -34,9 +34,12 @@ jobs:
           print(version.split("-")[0].split("+")[0])
           PY
           )"
-          version="${base}-unstable.$(date -u +%Y%m%d).${GITHUB_RUN_NUMBER}"
-          echo "unstable version: $version"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+      - id: version
+        name: Compute the unstable version
+        uses: loopthread/.github/.github/actions/unstable-version@main
+        with:
+          base-version: ${{ steps.base.outputs.base }}
 
   web:
     runs-on: ubuntu-latest
@@ -151,49 +154,19 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: binary-${{ matrix.target }}
+          name: release-${{ matrix.target }}
           path: dist/*
           if-no-files-found: error
           retention-days: 1
 
   publish:
-    runs-on: ubuntu-latest
+    name: Publish unstable prerelease
     needs: [version, binaries]
-    timeout-minutes: 15
-    env:
-      GH_TOKEN: ${{ github.token }}
-      VERSION: ${{ needs.version.outputs.version }}
-      # Unstable builds are cheap to recreate, but keep a few weeks of history
-      # so an older client can still find a newer build.
-      KEEP_UNSTABLE_BUILDS: "30"
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/download-artifact@v8
-        with:
-          pattern: binary-*
-          path: dist
-          merge-multiple: true
-
-      - name: Publish the unstable release
-        run: |
-          tag="v${VERSION}"
-          # A re-run of the same workflow run reuses the run number, so replace
-          # an existing release instead of failing on the duplicate tag.
-          gh release delete "$tag" --yes --cleanup-tag || true
-          gh release create "$tag" dist/* \
-            --title "Unstable ${VERSION}" \
-            --notes "Automatic build of \`main\` at ${GITHUB_SHA}. These builds pass CI but are not release-tested and may break; use the latest stable release for production." \
-            --prerelease \
-            --latest=false \
-            --target "$GITHUB_SHA"
-
-      - name: Prune old unstable releases
-        run: |
-          gh release list --limit 200 --json tagName --jq '.[].tagName' \
-            | grep -- '-unstable\.' \
-            | tail -n +$((KEEP_UNSTABLE_BUILDS + 1)) \
-            | while read -r tag; do
-                echo "deleting old unstable build $tag"
-                gh release delete "$tag" --yes --cleanup-tag
-              done
+    permissions:
+      contents: write
+    uses: loopthread/.github/.github/workflows/publish.yml@main
+    with:
+      app: ferocast
+      channel: unstable
+      version: ${{ needs.version.outputs.version }}
+      artifact-pattern: "release-*"

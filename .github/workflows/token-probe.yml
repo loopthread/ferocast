@@ -93,3 +93,22 @@ jobs:
               -H "Accept: application/vnd.github+json" \
               "https://api.github.com/repos/$REPO/releases/$rel_id3"
           fi
+          echo "POST published release with token-scheme auth:"
+          resp4="$(curl -sS -w "\nHTTP %{http_code}" -X POST \
+            -H "Authorization: token $TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/$REPO/releases" \
+            -d "{\"tag_name\":\"token-probe-pub2\",\"name\":\"token probe published token\",\"draft\":false,\"prerelease\":false,\"target_commitish\":\"$SHA\"}")"
+          echo "$resp4" | head -c 500; echo
+          rel_id4="$(printf '%s' "$resp4" | sed -n 's/.*"id":[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -1)"
+          echo "published-token-scheme release id: $rel_id4"
+          if [ -n "$rel_id4" ]; then
+            curl -sS -o /dev/null -w "DELETE pub scheme release HTTP %{http_code}\n" -X DELETE \
+              -H "Authorization: Bearer $TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/$REPO/releases/$rel_id4"
+            curl -sS -o /dev/null -w "DELETE pub scheme tag HTTP %{http_code}\n" -X DELETE \
+              -H "Authorization: Bearer $TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/$REPO/git/refs/tags/token-probe-pub2"
+          fi

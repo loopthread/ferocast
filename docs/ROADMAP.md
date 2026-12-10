@@ -1,6 +1,6 @@
 # Roadmap to 0.2
 
-Status: release candidate (0.2.0 version prepared; tag not yet cut)
+Status: pre-release (releases are cut by release-please; the first release starts at 0.1.0)
 
 ## Theme
 
@@ -84,7 +84,7 @@ finished items leave Continue Watching; watched state survives reloads.
 
 | Phase | Work | Exit criteria |
 | --- | --- | --- |
-| 0 | Scope, issue triage, playback migration design, changelog | 0.2.0 milestone and decisions recorded |
+| 0 | Scope, issue triage, playback migration design, changelog | 0.2 milestone and decisions recorded |
 | 1 | Library lifecycle and real recent sorting | Remove/edit/sort work end-to-end; tests |
 | 2 | User chip, admin roles, password reset | Account identity visible; admin tests green |
 | 3 | Per-user progress, watched state, Continue Watching fix | Isolation and completion tests green |

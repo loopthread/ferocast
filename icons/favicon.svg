@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-labelledby="title desc" shape-rendering="geometricPrecision">
+  <title id="title">Ferocast favicon</title>
+  <desc id="desc">A small-size-optimized Ferocast favicon with a wider ring opening, heavier stroke, larger play triangle, and two clearly separated dots.</desc>
+  <defs>
+    <linearGradient id="background" x1="128" y1="64" x2="896" y2="960" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#343A42"/>
+      <stop offset="0.5" stop-color="#242A31"/>
+      <stop offset="1" stop-color="#171B20"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="1024" height="1024" rx="224" fill="url(#background)"/>
+
+  <g id="ferocast-mark">
+    <path d="M 549.6 252.5 A 270 270 0 1 1 261.8 419.3" fill="none" stroke="#E9364E" stroke-width="92" stroke-linecap="round"/>
+    <path d="M 358 192 C 376 188 390 195 385 202 C 376 216 347 244 337 263 C 329 278 327 287 334 294 C 344 302 357 289 365 288 C 376 287 381 277 374 270 C 383 267 394 257 396 250 C 399 241 392 235 399 228 C 405 222 414 221 419 227 C 425 237 421 255 420 271 C 418 296 416 310 410 324 C 401 344 387 365 374 380 C 359 397 341 409 323 410 C 302 412 280 402 264 393 C 243 381 229 361 224 341 C 219 321 229 297 243 278 C 262 251 289 225 314 208 C 335 195 347 194 358 192 Z" fill="#E9364E"/>
+    <path d="M 480 368 Q 400 368 400 448 L 400 592 Q 400 672 480 672 L 650 544 Q 686 520 650 496 Z" fill="#FF5368"/>
+    <circle cx="790" cy="226" r="38" fill="#FF5368"/>
+    <circle cx="844" cy="318" r="25" fill="#FF5368"/>
+  </g>
+</svg>

@@ -9,4 +9,4 @@ permissions:
 
 jobs:
   pr-title:
-    uses: loopthread/.github/.github/workflows/pr-title.yml@main
+    uses: loopthread/workflows/.github/workflows/pr-title.yml@main

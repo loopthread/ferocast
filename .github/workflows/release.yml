@@ -166,7 +166,7 @@ jobs:
     needs: [binaries]
     permissions:
       contents: write
-    uses: loopthread/.github/.github/workflows/publish.yml@main
+    uses: loopthread/workflows/.github/workflows/publish.yml@main
     with:
       app: ferocast
       channel: stable

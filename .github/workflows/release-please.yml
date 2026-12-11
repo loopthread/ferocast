@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   release-please:
-    uses: loopthread/.github/.github/workflows/release-please.yml@main
+    uses: loopthread/workflows/.github/workflows/release-please.yml@main
     secrets:
       # A PAT or GitHub App token: tags created with GITHUB_TOKEN do not
       # trigger the release workflow. Falls back to GITHUB_TOKEN when unset.

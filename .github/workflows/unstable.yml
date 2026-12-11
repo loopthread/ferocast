@@ -37,7 +37,7 @@ jobs:
           echo "base=$base" >> "$GITHUB_OUTPUT"
       - id: version
         name: Compute the unstable version
-        uses: loopthread/.github/.github/actions/unstable-version@main
+        uses: loopthread/workflows/.github/actions/unstable-version@main
         with:
           base-version: ${{ steps.base.outputs.base }}
 
@@ -164,7 +164,7 @@ jobs:
     needs: [version, binaries]
     permissions:
       contents: write
-    uses: loopthread/.github/.github/workflows/publish.yml@main
+    uses: loopthread/workflows/.github/workflows/publish.yml@main
     with:
       app: ferocast
       channel: unstable

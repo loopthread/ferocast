@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/ferocast-icon.svg" alt="Ferocast icon" width="128" height="128">
+  <img src="icons/icon.svg" alt="Ferocast icon" width="128" height="128">
 </p>
 
 # Ferocast

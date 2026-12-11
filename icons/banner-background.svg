@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720" role="img" aria-labelledby="title desc" shape-rendering="geometricPrecision">
+  <title id="title">Ferocast Android TV banner background</title>
+  <desc id="desc">Background layer for the adaptive Ferocast Android TV banner.</desc>
+  <defs>
+    <linearGradient id="banner-bg" x1="0" y1="0" x2="1280" y2="720" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#2C323A"/>
+      <stop offset="0.55" stop-color="#22272E"/>
+      <stop offset="1" stop-color="#171B20"/>
+    </linearGradient>
+  </defs>
+  <rect width="1280" height="720" fill="url(#banner-bg)"/>
+</svg>

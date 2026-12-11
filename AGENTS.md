@@ -31,6 +31,7 @@ Ferocast is a self-hosted media library and BitTorrent streamer: an Axum 0.8 Rus
 - `src/storage/sqlite.rs` uses one serialized SQLite connection (semaphore plus `spawn_blocking`). There is no migration framework: schema setup is `CREATE TABLE IF NOT EXISTS` plus idempotent `ALTER TABLE` statements in `Storage::new`; add new tables/columns there.
 - `src/openapi.rs` is the utoipa spec (Swagger at `/swagger-ui`, JSON at `/api-docs/openapi.json`).
 - SPA code is in `web/src` (Vue 3, Vue Router, Tailwind 4). `@/` aliases `web/src`; `web/src/api.ts` is the shared same-origin fetch wrapper.
+- Icon sources live in `icons/` and are documented in `icons/README.md`. Export rasters into `web/public` from those SVGs; do not add another copy of the mark (purpose: any = `icon-full.svg`, maskable, favicon, TV banner).
 
 ## Route and API gotchas
 

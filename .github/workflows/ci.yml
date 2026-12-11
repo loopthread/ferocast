@@ -201,3 +201,20 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - run: cargo test --locked
+
+  ci:
+    name: ci
+    needs: [changes, web, fmt, openapi, rust, rust-cross-platform]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every job to pass or be skipped
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          failed=$(echo "$NEEDS" | jq -r 'to_entries[] | select(.value.result == "failure" or .value.result == "cancelled") | .key')
+          if [ -n "$failed" ]; then
+            echo "::error::Failed or cancelled: $failed"
+            exit 1
+          fi

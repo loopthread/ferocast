@@ -73,7 +73,7 @@ struct GitHubAsset {
     manifest_size: Option<u64>,
 }
 
-/// The release manifest published by the shared loopthread/.github workflow.
+/// The release manifest published by the shared loopthread/workflows workflow.
 #[derive(Deserialize)]
 struct ReleaseManifest {
     version: String,

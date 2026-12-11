@@ -1,8 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-labelledby="title desc" shape-rendering="geometricPrecision">
-  <title id="title">Ferocast app icon</title>
-  <desc id="desc">A modern charcoal rounded-square icon with a crimson broken play ring, a simplified lobster claw, a play triangle, and two accent dots.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720" role="img" aria-labelledby="title desc" shape-rendering="geometricPrecision">
+  <title id="title">Ferocast Android TV banner foreground</title>
+  <desc id="desc">Foreground layer for the adaptive Ferocast Android TV banner, containing the app tile and wordmark inside the safe area.</desc>
   <defs>
-    <linearGradient id="background" x1="128" y1="64" x2="896" y2="960" gradientUnits="userSpaceOnUse">
+    <linearGradient id="tile-bg" x1="128" y1="64" x2="896" y2="960" gradientUnits="userSpaceOnUse">
       <stop offset="0" stop-color="#343A42"/>
       <stop offset="0.48" stop-color="#242A31"/>
       <stop offset="1" stop-color="#171B20"/>
@@ -23,13 +23,19 @@
     </mask>
   </defs>
 
-  <rect id="tile" width="1024" height="1024" rx="224" fill="url(#background)"/>
-  <rect x="1" y="1" width="1022" height="1022" rx="223" fill="none" stroke="#FFFFFF" stroke-opacity="0.07"/>
+  <g id="app-tile" transform="translate(96 120) scale(0.46875)">
+    <rect width="1024" height="1024" rx="224" fill="url(#tile-bg)"/>
+    <rect x="1" y="1" width="1022" height="1022" rx="223" fill="none" stroke="#FFFFFF" stroke-opacity="0.07"/>
+    <g id="ferocast-mark">
+      <rect id="ring-and-claw" width="1024" height="1024" fill="url(#crimson)" mask="url(#base-mark)"/>
+      <path id="play-triangle" d="M 466 384 Q 424 384 424 426 L 424 618 Q 424 660 466 660 L 642 542 Q 674 522 642 502 Z" fill="url(#accent)"/>
+      <circle id="dot-large" cx="786" cy="232" r="34" fill="url(#accent)"/>
+      <circle id="dot-small" cx="837" cy="316" r="21" fill="url(#accent)"/>
+    </g>
+  </g>
 
-  <g id="ferocast-mark">
-    <rect id="ring-and-claw" width="1024" height="1024" fill="url(#crimson)" mask="url(#base-mark)"/>
-    <path id="play-triangle" d="M 466 384 Q 424 384 424 426 L 424 618 Q 424 660 466 660 L 642 542 Q 674 522 642 502 Z" fill="url(#accent)"/>
-    <circle id="dot-large" cx="786" cy="232" r="34" fill="url(#accent)"/>
-    <circle id="dot-small" cx="837" cy="316" r="21" fill="url(#accent)"/>
+  <g id="wordmark" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-weight="700" font-size="140">
+    <text x="620" y="420" fill="#F4F6F8">Fero</text>
+    <text x="909" y="420" fill="#F13B55">cast</text>
   </g>
 </svg>

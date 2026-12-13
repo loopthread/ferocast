@@ -34,12 +34,6 @@ Build the image from this repository:
 docker build -t ferocast .
 ```
 
-Released versions are also published as multi-arch images, so you can pull one instead:
-
-```bash
-docker pull ghcr.io/loopthread/ferocast:latest
-```
-
 Run it with a persistent data volume:
 
 ```bash
@@ -59,25 +53,16 @@ docker logs ferocast
 
 The container runs as UID 10001 and keeps its data in `/data`. If you bind-mount a host directory instead of using a named volume, make sure UID 10001 can write to it. If you enable HTTPS, also publish port `8091` (or whichever HTTPS port you configure).
 
-## Run from source
+## Download a binary
 
-Requirements:
-
-- Rust with support for the 2024 edition
-- Node.js `^22.22.2`, `^24.15.0`, or `>=26.0.0` (CI and the Docker build use Node 26)
-- pnpm (the pinned version is declared in `web/package.json`; Node 26 no longer bundles Corepack, so install it with `npm install -g pnpm@9.15.9` if needed)
-
-Build the frontend first. The Rust binary embeds `web/dist`, so this step is required before `cargo build`:
+Download the archive for your platform from [GitHub Releases](https://github.com/loopthread/ferocast/releases) — `ferocast-<version>-<target>.tar.gz` on Linux/macOS, `.zip` on Windows — extract it, and run it with a data directory:
 
 ```bash
-cd web
-pnpm install --frozen-lockfile
-pnpm build
-cd ..
-
-cargo build --release
-./target/release/ferocast --data-dir ./data
+tar -xzf ferocast-<version>-<target>.tar.gz
+./ferocast --data-dir ./data
 ```
+
+On Windows, extract the `.zip` and run `ferocast.exe --data-dir .\data` instead. Release archives are published for Linux x86_64/aarch64, macOS x86_64/aarch64, and Windows x86_64.
 
 Then open <http://localhost:8090>. The first-run admin password is printed in the terminal.
 
@@ -105,12 +90,11 @@ Open **Settings** for personal options. Administrators also get the **Admin Cons
 | Area | What it controls |
 | --- | --- |
 | Cache | Store torrent data on disk or in memory, cache size limit, and streaming read-ahead |
-| Accounts | Allow self-signup, create/remove users, change roles, and reset passwords |
-| Torznab | Indexer host URL, API key, and display name for torrent search |
+| Users | Allow self-signup, create/remove users, change roles, and reset passwords |
+| Torznab | Add one or more indexers (host URL, API key, display name) for torrent search |
 | TMDB | API key, API/image base URLs, and metadata cache lifetime |
-| Proxy | Proxy URL and mode: peers-only or all outbound requests |
-| HTTPS | HTTPS listener, certificate/key paths, HTTP redirect, and keep-media-on-HTTP |
-| Updates | Check for a newer release |
+| Network | Proxy URL and mode (torrent peers only, or all outbound traffic); HTTPS listener, certificate/key paths, HTTP redirect, and keep-media-on-HTTP |
+| System | Version and uptime, check for updates, download a backup, and stage a restore |
 
 The TMDB API key can also be supplied with the `TMDB_API_KEY` environment variable when the saved key is empty. Network settings (proxy and HTTPS) take effect after a restart.
 
@@ -140,19 +124,10 @@ Enable HTTPS in the Admin Console. If certificate and key paths are left blank, 
 
 - **Backup** in the Admin Console downloads the SQLite database. The torrent cache is not included. Back up before upgrading.
 - **Restore** uploads and validates a database, then stages it for the next restart.
-- Updates are read from the project's GitHub releases, which include Linux, macOS, and Windows binaries. Standalone installs can run `ferocast --update-check` at any time; stop the server before running `ferocast --update`, which backs up the database to `ferocast.db.pre-update`, smoke-tests the downloaded binary, and replaces it after keeping a `.bak` copy (atomically on Unix; via a helper on Windows).
-- Stable builds follow stable releases. Unstable builds (published on every push to `main`) follow unstable pre-releases, and the channel is detected from the running binary. Pass `--update-channel stable` or `--update-channel unstable` to `--update`/`--update-check` to switch channels explicitly; switching installs the target channel's latest build even if it is a version downgrade.
-- Docker users should pull or rebuild the image rather than self-updating inside the container.
-
-## Upgrading to 0.2
-
-Back up the database before upgrading. The 0.2 schema migration runs
-automatically on startup and moves playback progress to per-user rows. Existing
-progress is assigned to the torrent owner, or to the oldest administrator when
-the torrent has no owner. No manual migration is required.
-
-The HTTP API stays on `/api/v1`; 0.2 adds fields and endpoints without breaking
-existing clients. `GET /health` reports the API contract version (`1.2.0`).
+- **Upgrading:** schema migration runs automatically on startup and moves playback progress to per-user rows; existing progress is assigned to the torrent owner, or to the oldest administrator when the torrent has no owner. No manual migration is required.
+- Updates are read from the project's GitHub releases, which include Linux, macOS, and Windows binaries. Standalone installs can run `ferocast --update-check` at any time; stop the server before running `ferocast --update`, which backs up the database to `ferocast.db.pre-update`, smoke-tests the downloaded binary, and keeps a `.bak` copy of the old binary before replacing it.
+- Stable builds follow stable releases. Unstable builds (published on code-changing pushes to `main`) follow unstable pre-releases, and the channel is detected from the running binary. Pass `--update-channel stable` or `--update-channel unstable` to `--update`/`--update-check` to switch channels explicitly; switching installs the target channel's latest build even if it is a version downgrade.
+- Docker users should rebuild the image rather than self-updating inside the container.
 
 ## API and integrations
 
@@ -162,7 +137,7 @@ existing clients. `GET /health` reports the API contract version (`1.2.0`).
 - Readiness: `GET /ready`
 - MCP: admin-only JSON-RPC endpoint at `POST /mcp`
 
-The HTTP API is versioned independently from the server release. The committed [`openapi.json`](openapi.json) is the contract, and `GET /health` reports the API version clients should check.
+The HTTP API is versioned independently from the server release. The committed [`openapi.json`](openapi.json) is the contract, and `GET /health` reports the API version clients should check (currently `1.2.0`).
 
 ## Security notes
 
@@ -171,6 +146,19 @@ The HTTP API is versioned independently from the server release. The committed [
 - Administrators can make the server fetch arbitrary `.torrent` URLs; grant admin access carefully.
 - Only download and share content you are legally allowed to.
 
-## Development
+## Building from source
 
-Pull requests and pushes to `main` run the test suite and OpenAPI contract checks in GitHub Actions. See [AGENTS.md](AGENTS.md) for build order, tests, release steps, architecture, and repository-specific gotchas, [docs/ROADMAP.md](docs/ROADMAP.md) for the roadmap, [docs/SMOKE_TESTS.md](docs/SMOKE_TESTS.md) for the manual release checklist, and [CHANGELOG.md](CHANGELOG.md) for release notes.
+Requirements are pinned in the repository: Rust with the 2024 edition (toolchain in `rust-toolchain.toml`), Node.js `^22.22.2 || ^24.15.0 || >=26.0.0` (see `web/package.json`; CI and Docker use Node 26), and the pnpm version pinned there (`9.15.9`; install it with `npm install -g pnpm@9.15.9` if your Node no longer bundles Corepack).
+
+Build the frontend first — the Rust binary embeds `web/dist`:
+
+```bash
+cd web
+pnpm install --frozen-lockfile
+pnpm build
+cd ..
+cargo build --release
+./target/release/ferocast --data-dir ./data
+```
+
+See [AGENTS.md](AGENTS.md) for development setup, tests, and release steps, and [CHANGELOG.md](CHANGELOG.md) for release notes.

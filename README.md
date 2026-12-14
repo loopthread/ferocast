@@ -28,22 +28,23 @@ There is no transcoding. Playback uses the browser's native video support, so un
 
 ## Quick start with Docker
 
-Build the image from this repository:
+Pull the latest stable image and run it with a persistent data volume:
 
 ```bash
-docker build -t ferocast .
-```
+docker pull ghcr.io/loopthread/ferocast:latest
 
-Run it with a persistent data volume:
-
-```bash
 docker run -d \
   --name ferocast \
   --restart unless-stopped \
   -p 8090:8090 \
   -v ferocast-data:/data \
-  ferocast
+  ghcr.io/loopthread/ferocast:latest
 ```
+
+To build the image from this repository instead, run `docker build -t ferocast .`
+and use `ferocast` as the image name in the run command. Pin
+`ghcr.io/loopthread/ferocast:0.1.0` (or another version tag) instead of
+`latest` if you want a specific release.
 
 Open <http://localhost:8090>. On first launch Ferocast creates an `admin` account and prints a random password to the container logs:
 
@@ -55,7 +56,7 @@ The container runs as UID 10001 and keeps its data in `/data`. If you bind-mount
 
 ## Download a binary
 
-Download the archive for your platform from [GitHub Releases](https://github.com/loopthread/ferocast/releases) — `ferocast-<version>-<target>.tar.gz` on Linux/macOS, `.zip` on Windows — extract it, and run it with a data directory:
+Download the archive for your platform from the [latest stable release](https://github.com/loopthread/ferocast/releases/latest) — `ferocast-<version>-<target>.tar.gz` on Linux/macOS, `.zip` on Windows — extract it, and run it with a data directory. Every release also attaches a `manifest.json` with each asset's SHA-256 and size, which the self-updater verifies before installing an update. A moving `unstable` prerelease is published from `main` on code-changing pushes if you prefer the development channel:
 
 ```bash
 tar -xzf ferocast-<version>-<target>.tar.gz
@@ -127,7 +128,7 @@ Enable HTTPS in the Admin Console. If certificate and key paths are left blank, 
 - **Upgrading:** 0.1.0 is the first stable release and its schema is the baseline: fresh installs are created at the current schema on first startup. Databases from pre-0.1.0 unstable builds are not opened automatically — back up anything you need and start with a fresh data directory. A database created by a newer build is refused rather than downgraded.
 - Updates are read from the project's GitHub releases, which include Linux, macOS, and Windows binaries. Standalone installs can run `ferocast --update-check` at any time; stop the server before running `ferocast --update`, which backs up the database to `ferocast.db.pre-update`, smoke-tests the downloaded binary, and keeps a `.bak` copy of the old binary before replacing it.
 - Stable builds follow stable releases. Unstable builds (published on code-changing pushes to `main`) follow unstable pre-releases, and the channel is detected from the running binary. Pass `--update-channel stable` or `--update-channel unstable` to `--update`/`--update-check` to switch channels explicitly; switching installs the target channel's latest build even if it is a version downgrade.
-- Docker users should rebuild the image rather than self-updating inside the container.
+- Docker users should pull the latest stable image (`docker pull ghcr.io/loopthread/ferocast:latest`) and recreate the container rather than self-updating inside the container.
 
 ## API and integrations
 
@@ -146,19 +147,4 @@ The HTTP API is versioned independently from the server release. The committed [
 - Administrators can make the server fetch arbitrary `.torrent` URLs; grant admin access carefully.
 - Only download and share content you are legally allowed to.
 
-## Building from source
-
-Requirements are pinned in the repository: Rust with the 2024 edition (toolchain in `rust-toolchain.toml`), Node.js `^22.22.2 || ^24.15.0 || >=26.0.0` (see `web/package.json`; CI and Docker use Node 26), and the pnpm version pinned there (`9.15.9`; install it with `npm install -g pnpm@9.15.9` if your Node no longer bundles Corepack).
-
-Build the frontend first — the Rust binary embeds `web/dist`:
-
-```bash
-cd web
-pnpm install --frozen-lockfile
-pnpm build
-cd ..
-cargo build --release
-./target/release/ferocast --data-dir ./data
-```
-
-See [AGENTS.md](AGENTS.md) for development setup, tests, and release steps, and [CHANGELOG.md](CHANGELOG.md) for release notes.
+See [AGENTS.md](AGENTS.md) for building from source, development setup, tests, and release steps, and [CHANGELOG.md](CHANGELOG.md) for release notes.

@@ -91,7 +91,7 @@ unit and HTTP tests intentionally do not drive.
 ## Upgrade check
 
 - [ ] Start 0.1.x with a small library and some playback progress.
-- [ ] Back up the database, then run the 0.2 build against the same data
+- [ ] Back up the database, then run the 0.1.0 build against the same data
       directory.
 - [ ] Verify the library, users, and torrents are intact.
 - [ ] Verify old progress appears for the torrent owner or an administrator.

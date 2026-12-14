@@ -59,7 +59,10 @@ fn query_hashes(
         .map_err(|e| e.to_string())
 }
 
-/// Current database schema version. Bump this when a migration step is added.
+/// Current database schema version: the frozen 0.1.0 baseline. Fresh
+/// databases are created at this version (see `init_schema`). Bump it only
+/// together with an ordered migration step in `migrate_schema` that
+/// upgrades the previous version; versions with no step are refused.
 const SCHEMA_VERSION: i64 = 2;
 
 /// Reads a setting without creating, migrating, or locking the database for
@@ -88,186 +91,45 @@ pub struct Storage {
     operation_slots: Arc<Semaphore>,
 }
 
-/// Adds a column only when it is missing, so migrations are safe to rerun.
-fn add_column_if_missing(
-    conn: &Connection,
-    table: &str,
-    column: &str,
-    ddl: &str,
-) -> Result<(), String> {
-    let mut stmt = conn
-        .prepare(&format!("PRAGMA table_info({table})"))
-        .map_err(|e| format!("cannot inspect {table} schema: {e}"))?;
-    let columns = stmt
-        .query_map([], |row| row.get::<_, String>(1))
-        .map_err(|e| format!("cannot inspect {table} columns: {e}"))?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| format!("cannot read {table} columns: {e}"))?;
-    if columns.iter().any(|name| name == column) {
-        return Ok(());
-    }
-    conn.execute(ddl, [])
-        .map_err(|e| format!("migration failed for {table}.{column}: {e}"))?;
-    Ok(())
-}
-
-fn table_has_column(conn: &Connection, table: &str, column: &str) -> Result<bool, String> {
-    let mut stmt = conn
-        .prepare(&format!("PRAGMA table_info({table})"))
-        .map_err(|e| format!("cannot inspect {table} schema: {e}"))?;
-    let columns = stmt
-        .query_map([], |row| row.get::<_, String>(1))
-        .map_err(|e| format!("cannot inspect {table} columns: {e}"))?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| format!("cannot read {table} columns: {e}"))?;
-    Ok(columns.iter().any(|name| name == column))
-}
-
-/// Playback progress used to be global per torrent. Move it to a new table
-/// keyed by user, assigning legacy rows to the torrent owner (or the oldest
-/// administrator) so an upgrade does not silently discard resume positions.
-fn migrate_viewed_table(conn: &mut Connection) -> Result<(), String> {
-    if table_has_column(conn, "viewed", "user_id")? {
-        return Ok(());
-    }
-    let tx = conn
-        .transaction()
-        .map_err(|e| format!("cannot start playback progress migration: {e}"))?;
-    tx.execute_batch(
-        r#"
-        CREATE TABLE viewed_v2 (
-            user_id TEXT NOT NULL,
-            hash TEXT NOT NULL,
-            file_index INTEGER NOT NULL,
-            time_code REAL NOT NULL,
-            duration REAL NOT NULL DEFAULT 0,
-            watched INTEGER NOT NULL DEFAULT 0,
-            PRIMARY KEY(user_id, hash, file_index)
-        );
-        INSERT OR IGNORE INTO viewed_v2(user_id, hash, file_index, time_code, duration, watched)
-        SELECT COALESCE(
-                   (SELECT users.username FROM users WHERE users.username = torrents.owner),
-                   (SELECT users.username FROM users WHERE users.role = 'admin' ORDER BY users.rowid LIMIT 1),
-                   'admin'
-               ),
-               viewed.hash, viewed.file_index, viewed.time_code, 0, 0
-        FROM viewed LEFT JOIN torrents ON torrents.hash = viewed.hash;
-        DROP TABLE viewed;
-        ALTER TABLE viewed_v2 RENAME TO viewed;
-        CREATE INDEX IF NOT EXISTS idx_viewed_hash ON viewed(hash);
-        CREATE INDEX IF NOT EXISTS idx_viewed_user ON viewed(user_id);
-        "#,
-    )
-    .map_err(|e| format!("cannot migrate playback progress: {e}"))?;
-    tx.commit()
-        .map_err(|e| format!("cannot commit playback progress migration: {e}"))?;
-    Ok(())
-}
-
-/// A pre-role database has no administrator after the role column is added.
-/// Promote the conventional `admin` account, or the oldest user, rather than
-/// letting startup try to insert a duplicate `admin` row.
-fn promote_legacy_admin(conn: &Connection) -> Result<(), String> {
-    let admins: i64 = conn
+/// Whether any ferocast table already exists. Distinguishes a fresh
+/// database (created by `init_schema`, then stamped at `SCHEMA_VERSION`)
+/// from one left by an older build, whose version must be checked before
+/// any schema is created.
+fn has_ferocast_tables(conn: &Connection) -> Result<bool, String> {
+    let count: i64 = conn
         .query_row(
-            "SELECT COUNT(*) FROM users WHERE role = 'admin'",
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN \
+             ('settings', 'torrents', 'viewed', 'users', 'sessions', \
+              'media_items', 'tmdb_cache', 'torrent_links')",
             [],
             |row| row.get(0),
         )
-        .map_err(|e| format!("cannot count administrators: {e}"))?;
-    if admins > 0 {
-        return Ok(());
-    }
-    let mut promoted = conn
-        .execute(
-            "UPDATE users SET role = 'admin' WHERE lower(trim(username)) = 'admin'",
-            [],
-        )
-        .map_err(|e| format!("cannot promote the legacy admin account: {e}"))?;
-    if promoted == 0 {
-        promoted = conn
-            .execute(
-                "UPDATE users SET role = 'admin' WHERE rowid = (SELECT rowid FROM users ORDER BY rowid LIMIT 1)",
-                [],
-            )
-            .map_err(|e| format!("cannot promote a legacy account: {e}"))?;
-    }
-    if promoted > 0 {
-        tracing::info!("promoted a legacy user to administrator");
-    }
-    Ok(())
+        .map_err(|e| format!("cannot inspect database tables: {e}"))?;
+    Ok(count > 0)
 }
 
-/// Older schemas allowed duplicate library rows because the unique index was
-/// created only after the fact and its failure was ignored. Merge links onto
-/// the oldest row before creating the index so no library data is lost.
-fn dedupe_media(conn: &Connection) -> Result<(), String> {
-    let mut stmt = conn
-        .prepare(
-            "SELECT user_id, tmdb_id, media_type FROM media_items \
-             GROUP BY user_id, tmdb_id, media_type HAVING COUNT(*) > 1",
-        )
-        .map_err(|e| format!("cannot find duplicate media rows: {e}"))?;
-    let groups = stmt
-        .query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, i64>(1)?,
-                row.get::<_, String>(2)?,
-            ))
-        })
-        .map_err(|e| format!("cannot read duplicate media rows: {e}"))?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| format!("cannot collect duplicate media rows: {e}"))?;
-    drop(stmt);
-
-    for (user_id, tmdb_id, media_type) in groups {
-        let mut stmt = conn
-            .prepare(
-                "SELECT id FROM media_items \
-                 WHERE user_id = ?1 AND tmdb_id = ?2 AND media_type = ?3 ORDER BY rowid",
-            )
-            .map_err(|e| format!("cannot read duplicate media ids: {e}"))?;
-        let ids = stmt
-            .query_map(params![&user_id, tmdb_id, &media_type], |row| {
-                row.get::<_, String>(0)
-            })
-            .map_err(|e| format!("cannot read duplicate media ids: {e}"))?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| format!("cannot collect duplicate media ids: {e}"))?;
-        drop(stmt);
-        let Some((keep, duplicates)) = ids.split_first() else {
-            continue;
-        };
-        for duplicate in duplicates {
-            // Link rows use the media id in their own id, so insert fresh rows
-            // for the surviving media item before deleting the old ones.
-            conn.execute(
-                "INSERT OR IGNORE INTO torrent_links(id,user_id,media_id,torrent_hash,created_at) \
-                 SELECT user_id || '-' || ?1 || '-' || torrent_hash, user_id, ?1, torrent_hash, created_at \
-                 FROM torrent_links WHERE media_id = ?2",
-                params![keep, duplicate],
-            )
-            .map_err(|e| format!("cannot merge media links: {e}"))?;
-            conn.execute(
-                "DELETE FROM torrent_links WHERE media_id = ?1",
-                params![duplicate],
-            )
-            .map_err(|e| format!("cannot remove duplicate media links: {e}"))?;
-            conn.execute("DELETE FROM media_items WHERE id = ?1", params![duplicate])
-                .map_err(|e| format!("cannot remove duplicate media row: {e}"))?;
-        }
+/// The version of an existing database, or `None` for a fresh one (no
+/// ferocast tables and version 0). A database with a non-zero version but
+/// no tables still counts as existing, so it is refused by
+/// `migrate_schema` instead of being silently re-stamped as fresh.
+fn existing_database_version(conn: &Connection) -> Result<Option<i64>, String> {
+    let version: i64 = conn
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .map_err(|e| format!("cannot read database schema version: {e}"))?;
+    if version != 0 || has_ferocast_tables(conn)? {
+        Ok(Some(version))
+    } else {
+        Ok(None)
     }
-
-    conn.execute(
-        "UPDATE torrents SET refcount = \
-         (SELECT COUNT(*) FROM torrent_links WHERE torrent_links.torrent_hash = torrents.hash)",
-        [],
-    )
-    .map_err(|e| format!("cannot recompute torrent link counts: {e}"))?;
-    Ok(())
 }
 
+/// Upgrades an existing database to `SCHEMA_VERSION`.
+///
+/// 0.1.0 shipped no upgrade path: databases older than the baseline are
+/// refused (they come from pre-release unstable builds) and newer ones are
+/// refused rather than downgraded. When the schema next changes, bump
+/// `SCHEMA_VERSION` and add one ordered step per version here, e.g.
+/// `migrate_v2_to_v3(conn)?` applying only that change.
 fn migrate_schema(conn: &mut Connection) -> Result<(), String> {
     let version: i64 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
@@ -278,78 +140,13 @@ fn migrate_schema(conn: &mut Connection) -> Result<(), String> {
              upgrade ferocast instead of downgrading it"
         ));
     }
-
-    add_column_if_missing(
-        conn,
-        "torrents",
-        "refcount",
-        "ALTER TABLE torrents ADD COLUMN refcount INTEGER NOT NULL DEFAULT 0",
-    )?;
-    add_column_if_missing(
-        conn,
-        "torrents",
-        "cache_dir",
-        "ALTER TABLE torrents ADD COLUMN cache_dir TEXT NOT NULL DEFAULT ''",
-    )?;
-    add_column_if_missing(
-        conn,
-        "torrents",
-        "pinned",
-        "ALTER TABLE torrents ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0",
-    )?;
-    add_column_if_missing(
-        conn,
-        "torrents",
-        "owner",
-        "ALTER TABLE torrents ADD COLUMN owner TEXT",
-    )?;
-    add_column_if_missing(
-        conn,
-        "torrents",
-        "allow_trackers",
-        "ALTER TABLE torrents ADD COLUMN allow_trackers INTEGER NOT NULL DEFAULT 0",
-    )?;
-    add_column_if_missing(
-        conn,
-        "media_items",
-        "tags",
-        "ALTER TABLE media_items ADD COLUMN tags TEXT NOT NULL DEFAULT ''",
-    )?;
-    add_column_if_missing(
-        conn,
-        "users",
-        "role",
-        "ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'user'",
-    )?;
-
-    promote_legacy_admin(conn)?;
-    migrate_viewed_table(conn)?;
-    conn.execute(
-        "CREATE INDEX IF NOT EXISTS idx_viewed_user ON viewed(user_id)",
-        [],
-    )
-    .map_err(|e| format!("cannot index playback progress by user: {e}"))?;
-
-    // Existing untrusted torrents must fail closed. Preserve tracker access
-    // only for torrents already owned by an administrator.
-    conn.execute(
-        "UPDATE torrents SET allow_trackers = 1 \
-         WHERE owner IN (SELECT username FROM users WHERE role = 'admin')",
-        [],
-    )
-    .map_err(|e| format!("cannot update torrent tracker policy: {e}"))?;
-
-    if version < 1 {
-        dedupe_media(conn)?;
+    if version < SCHEMA_VERSION {
+        return Err(format!(
+            "database schema version {version} predates this build's schema ({SCHEMA_VERSION}); \
+             databases from pre-0.1.0 unstable builds are not upgraded automatically - \
+             back up anything you need and start ferocast with a fresh data directory"
+        ));
     }
-    conn.execute(
-        "CREATE UNIQUE INDEX IF NOT EXISTS idx_media_unique \
-         ON media_items(user_id, tmdb_id, media_type)",
-        [],
-    )
-    .map_err(|e| format!("cannot create the media uniqueness index: {e}"))?;
-    conn.pragma_update(None, "user_version", SCHEMA_VERSION)
-        .map_err(|e| format!("cannot record database schema version: {e}"))?;
     Ok(())
 }
 
@@ -390,8 +187,7 @@ impl Storage {
             conn: Arc::new(Mutex::new(conn)),
             operation_slots: Arc::new(Semaphore::new(1)),
         };
-        s.init_schema().await?;
-        s.migrate().await?;
+        s.initialize().await?;
         Ok(s)
     }
 
@@ -512,6 +308,26 @@ impl Storage {
     /// database running.
     async fn migrate(&self) -> Result<(), String> {
         self.run(migrate_schema).await
+    }
+
+    /// Brings the database to `SCHEMA_VERSION`: a fresh database gets the
+    /// baseline schema and is stamped with its version; an existing one is
+    /// checked (and upgraded, once upgrade steps exist) before any schema
+    /// is created, so a refused database is left untouched instead of
+    /// failing partway through `init_schema`.
+    async fn initialize(&self) -> Result<(), String> {
+        let existing = self.run(|conn| existing_database_version(conn)).await?;
+        if existing.is_none() {
+            self.init_schema().await?;
+            return self
+                .run(|conn| {
+                    conn.pragma_update(None, "user_version", SCHEMA_VERSION)
+                        .map_err(|e| format!("cannot record database schema version: {e}"))
+                })
+                .await;
+        }
+        self.migrate().await?;
+        self.init_schema().await
     }
 
     /// Directory holding the database; used for temporary files that should
@@ -1837,47 +1653,6 @@ mod tests {
         let _ = std::fs::remove_file(&db);
     }
 
-    fn legacy_database(path: &std::path::Path) {
-        let conn = Connection::open(path).unwrap();
-        conn.execute_batch(
-            r#"
-            CREATE TABLE users (username TEXT PRIMARY KEY, password TEXT NOT NULL);
-            CREATE TABLE torrents (
-                hash TEXT PRIMARY KEY, link TEXT NOT NULL, title TEXT NOT NULL DEFAULT '',
-                category TEXT NOT NULL DEFAULT '', poster TEXT NOT NULL DEFAULT '',
-                data TEXT NOT NULL DEFAULT '', saved_at INTEGER NOT NULL DEFAULT 0
-            );
-            CREATE TABLE viewed (
-                hash TEXT NOT NULL, file_index INTEGER NOT NULL, time_code REAL NOT NULL,
-                PRIMARY KEY(hash, file_index)
-            );
-            CREATE TABLE sessions (
-                token TEXT PRIMARY KEY, username TEXT NOT NULL,
-                created_at INTEGER NOT NULL DEFAULT 0, expires_at INTEGER NOT NULL DEFAULT 0
-            );
-            CREATE TABLE media_items (
-                id TEXT PRIMARY KEY, user_id TEXT NOT NULL, tmdb_id INTEGER NOT NULL,
-                media_type TEXT NOT NULL, title TEXT NOT NULL, overview TEXT NOT NULL DEFAULT '',
-                poster TEXT NOT NULL DEFAULT '', backdrop TEXT NOT NULL DEFAULT '',
-                year TEXT NOT NULL DEFAULT '', rating REAL NOT NULL DEFAULT 0,
-                created_at INTEGER NOT NULL DEFAULT 0
-            );
-            CREATE TABLE tmdb_cache (
-                key TEXT PRIMARY KEY, body TEXT NOT NULL, fetched_at INTEGER NOT NULL
-            );
-            CREATE TABLE torrent_links (
-                id TEXT PRIMARY KEY, user_id TEXT NOT NULL, media_id TEXT NOT NULL,
-                torrent_hash TEXT NOT NULL, created_at INTEGER NOT NULL DEFAULT 0,
-                UNIQUE(user_id, media_id, torrent_hash)
-            );
-            INSERT INTO users(username, password) VALUES ('admin', 'hash');
-            INSERT INTO torrents(hash, link, title) VALUES ('legacy-hash', 'magnet:?xt=urn:btih:legacy-hash', 'legacy');
-            INSERT INTO viewed(hash, file_index, time_code) VALUES ('legacy-hash', 1, 42.5);
-            "#,
-        )
-        .unwrap();
-    }
-
     #[tokio::test]
     async fn session_identity_returns_the_current_role() {
         let dir = tempfile::tempdir().unwrap();
@@ -1898,103 +1673,162 @@ mod tests {
         assert!(s.ping().await.is_ok());
     }
 
-    fn v1_progress_database(path: &std::path::Path) {
+    /// A database in the frozen 0.1.0 schema (user_version 2), mirroring
+    /// `init_schema` at the baseline. Do not update this fixture when the
+    /// schema changes; the next version's upgrade test starts here.
+    fn baseline_v2_database(path: &std::path::Path) {
         let conn = Connection::open(path).unwrap();
         conn.execute_batch(
             r#"
-            CREATE TABLE users (username TEXT PRIMARY KEY, password TEXT NOT NULL);
+            CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
             CREATE TABLE torrents (
-                hash TEXT PRIMARY KEY, link TEXT NOT NULL, title TEXT NOT NULL DEFAULT '',
-                owner TEXT
+                hash TEXT PRIMARY KEY, link TEXT NOT NULL,
+                title TEXT NOT NULL DEFAULT '', category TEXT NOT NULL DEFAULT '',
+                poster TEXT NOT NULL DEFAULT '', data TEXT NOT NULL DEFAULT '',
+                saved_at INTEGER NOT NULL DEFAULT 0,
+                refcount INTEGER NOT NULL DEFAULT 0,
+                cache_dir TEXT NOT NULL DEFAULT '',
+                pinned INTEGER NOT NULL DEFAULT 0,
+                owner TEXT,
+                allow_trackers INTEGER NOT NULL DEFAULT 0
             );
             CREATE TABLE viewed (
-                hash TEXT NOT NULL, file_index INTEGER NOT NULL, time_code REAL NOT NULL,
-                PRIMARY KEY(hash, file_index)
+                user_id TEXT NOT NULL, hash TEXT NOT NULL,
+                file_index INTEGER NOT NULL, time_code REAL NOT NULL,
+                duration REAL NOT NULL DEFAULT 0,
+                watched INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY(user_id, hash, file_index)
             );
-            INSERT INTO users(username, password) VALUES ('admin', 'hash'), ('bob', 'hash');
-            INSERT INTO torrents(hash, link, title, owner) VALUES
-                ('owned', 'magnet:?xt=urn:btih:owned', 'owned', 'bob'),
-                ('free', 'magnet:?xt=urn:btih:free', 'free', NULL);
-            INSERT INTO viewed(hash, file_index, time_code) VALUES
-                ('owned', 2, 33.0),
-                ('free', 1, 10.0);
-            PRAGMA user_version = 1;
+            CREATE TABLE users (
+                username TEXT PRIMARY KEY, password TEXT NOT NULL,
+                role TEXT NOT NULL DEFAULT 'user'
+            );
+            CREATE TABLE sessions (
+                token TEXT PRIMARY KEY, username TEXT NOT NULL,
+                created_at INTEGER NOT NULL DEFAULT 0,
+                expires_at INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE media_items (
+                id TEXT PRIMARY KEY, user_id TEXT NOT NULL,
+                tmdb_id INTEGER NOT NULL, media_type TEXT NOT NULL,
+                title TEXT NOT NULL, overview TEXT NOT NULL DEFAULT '',
+                poster TEXT NOT NULL DEFAULT '', backdrop TEXT NOT NULL DEFAULT '',
+                year TEXT NOT NULL DEFAULT '', rating REAL NOT NULL DEFAULT 0,
+                tags TEXT NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL DEFAULT 0,
+                UNIQUE(user_id, tmdb_id, media_type)
+            );
+            CREATE TABLE tmdb_cache (
+                key TEXT PRIMARY KEY, body TEXT NOT NULL, fetched_at INTEGER NOT NULL
+            );
+            CREATE TABLE torrent_links (
+                id TEXT PRIMARY KEY, user_id TEXT NOT NULL, media_id TEXT NOT NULL,
+                torrent_hash TEXT NOT NULL, created_at INTEGER NOT NULL DEFAULT 0,
+                UNIQUE(user_id, media_id, torrent_hash)
+            );
+            INSERT INTO users(username, password, role)
+                VALUES ('admin', 'hash', 'admin'), ('bob', 'hash', 'user');
+            INSERT INTO torrents(hash, link, title, owner)
+                VALUES ('hash1', 'magnet:?xt=urn:btih:hash1', 'owned', 'bob');
+            INSERT INTO viewed(user_id, hash, file_index, time_code)
+                VALUES ('bob', 'hash1', 2, 33.0);
+            PRAGMA user_version = 2;
             "#,
         )
         .unwrap();
     }
 
-    #[tokio::test]
-    async fn playback_progress_moves_to_the_owner_or_admin() {
-        let dir = tempfile::tempdir().unwrap();
-        let db = dir.path().join("v1.db");
-        v1_progress_database(&db);
-
-        let s = Storage::new(&db).await.unwrap();
-        assert_eq!(
-            s.list_viewed("bob", "owned").await,
-            vec![(2, 33.0, 0.0, false)]
-        );
-        assert!(s.list_viewed("admin", "owned").await.is_empty());
-        assert_eq!(
-            s.list_viewed("admin", "free").await,
-            vec![(1, 10.0, 0.0, false)]
-        );
+    /// A database from a pre-0.1.0 unstable build: ferocast tables exist
+    /// (some without columns later schema versions added, e.g. sessions
+    /// expiry) at an older user_version.
+    fn pre_release_database(path: &std::path::Path, version: i64) {
+        let conn = Connection::open(path).unwrap();
+        conn.execute_batch(&format!(
+            r#"
+            CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            CREATE TABLE users (username TEXT PRIMARY KEY, password TEXT NOT NULL);
+            CREATE TABLE torrents (
+                hash TEXT PRIMARY KEY, link TEXT NOT NULL, title TEXT NOT NULL DEFAULT ''
+            );
+            CREATE TABLE viewed (
+                hash TEXT NOT NULL, file_index INTEGER NOT NULL, time_code REAL NOT NULL,
+                PRIMARY KEY(hash, file_index)
+            );
+            CREATE TABLE sessions (token TEXT PRIMARY KEY, username TEXT NOT NULL);
+            CREATE TABLE media_items (
+                id TEXT PRIMARY KEY, user_id TEXT NOT NULL, tmdb_id INTEGER NOT NULL,
+                media_type TEXT NOT NULL, title TEXT NOT NULL
+            );
+            CREATE TABLE tmdb_cache (
+                key TEXT PRIMARY KEY, body TEXT NOT NULL, fetched_at INTEGER NOT NULL
+            );
+            CREATE TABLE torrent_links (
+                id TEXT PRIMARY KEY, user_id TEXT NOT NULL, media_id TEXT NOT NULL,
+                torrent_hash TEXT NOT NULL
+            );
+            INSERT INTO users(username, password) VALUES ('admin', 'hash');
+            PRAGMA user_version = {version};
+            "#
+        ))
+        .unwrap();
     }
 
     #[tokio::test]
-    async fn legacy_admin_is_promoted_and_migrations_are_idempotent() {
+    async fn fresh_database_is_stamped_at_the_baseline_schema() {
         let dir = tempfile::tempdir().unwrap();
-        let db = dir.path().join("legacy.db");
-        legacy_database(&db);
+        let db = dir.path().join("ferocast.db");
 
         let s = Storage::new(&db).await.unwrap();
-        assert!(s.has_admin().await);
-        let (_, _, role) = s.get_user("admin").await.unwrap();
-        assert_eq!(role, "admin");
+        s.set_setting("marker", "fresh").await.unwrap();
+        drop(s);
+
+        let conn = Connection::open(&db).unwrap();
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+
+        let s = Storage::new(&db).await.unwrap();
+        assert_eq!(s.get_setting("marker").await.as_deref(), Some("fresh"));
+    }
+
+    #[tokio::test]
+    async fn baseline_database_reopens_with_its_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("ferocast.db");
+        baseline_v2_database(&db);
+
+        let s = Storage::new(&db).await.unwrap();
+        let (_, _, role) = s.get_user("bob").await.unwrap();
+        assert_eq!(role, "user");
         assert_eq!(
-            s.list_viewed("admin", "legacy-hash").await,
-            vec![(1, 42.5, 0.0, false)]
+            s.list_viewed("bob", "hash1").await,
+            vec![(2, 33.0, 0.0, false)]
         );
         drop(s);
 
-        // Reopening must not fail or duplicate migration effects.
+        // Reopening a current-schema database is a no-op and keeps data.
         let s = Storage::new(&db).await.unwrap();
-        assert!(s.has_admin().await);
+        assert_eq!(
+            s.list_viewed("bob", "hash1").await,
+            vec![(2, 33.0, 0.0, false)]
+        );
     }
 
     #[tokio::test]
-    async fn duplicate_media_rows_are_merged_before_the_unique_index() {
-        let dir = tempfile::tempdir().unwrap();
-        let db = dir.path().join("legacy.db");
-        legacy_database(&db);
-        {
-            let conn = Connection::open(&db).unwrap();
-            conn.execute_batch(
-                r#"
-                INSERT INTO media_items(id,user_id,tmdb_id,media_type,title)
-                    VALUES ('keep','admin',42,'movie','Keep');
-                INSERT INTO media_items(id,user_id,tmdb_id,media_type,title)
-                    VALUES ('duplicate','admin',42,'movie','Duplicate');
-                INSERT INTO torrents(hash,link) VALUES ('one','magnet:?xt=urn:btih:one');
-                INSERT INTO torrents(hash,link) VALUES ('two','magnet:?xt=urn:btih:two');
-                INSERT INTO torrent_links(id,user_id,media_id,torrent_hash)
-                    VALUES ('admin-keep-one','admin','keep','one');
-                INSERT INTO torrent_links(id,user_id,media_id,torrent_hash)
-                    VALUES ('admin-duplicate-two','admin','duplicate','two');
-                "#,
-            )
-            .unwrap();
-        }
+    async fn pre_release_databases_are_refused_before_schema_creation() {
+        for version in [0, 1] {
+            let dir = tempfile::tempdir().unwrap();
+            let db = dir.path().join("ferocast.db");
+            pre_release_database(&db, version);
 
-        let s = Storage::new(&db).await.unwrap();
-        assert_eq!(s.list_media("admin").await.len(), 1);
-        let mut links = s.list_links("keep").await;
-        links.sort();
-        assert_eq!(links, vec!["one".to_string(), "two".to_string()]);
-        assert_eq!(s.get_refcount("one").await.unwrap(), 1);
-        assert_eq!(s.get_refcount("two").await.unwrap(), 1);
-        assert!(s.list_links("duplicate").await.is_empty());
+            let err = Storage::new(&db)
+                .await
+                .err()
+                .expect("older database must be refused");
+            assert!(err.contains("predates"), "{err}");
+            assert!(err.contains("fresh data directory"), "{err}");
+        }
     }
 
     #[tokio::test]
@@ -2006,7 +1840,11 @@ mod tests {
             conn.pragma_update(None, "user_version", SCHEMA_VERSION + 1)
                 .unwrap();
         }
-        assert!(Storage::new(&db).await.is_err());
+        let err = Storage::new(&db)
+            .await
+            .err()
+            .expect("older database must be refused");
+        assert!(err.contains("newer than this build supports"), "{err}");
     }
 
     #[tokio::test]

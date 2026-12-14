@@ -1,0 +1,6 @@
+# Dependabot is not used in this repository (its configuration was
+# removed in PR #20). Map the bot's historical commits to the
+# maintainer so dependabot[bot] no longer appears in the
+# contributors list; the commits themselves are unchanged.
+loopthread <loopthread@proton.me> dependabot[bot] <49699333+dependabot[bot]@users.noreply.github.com>
+loopthread <loopthread@proton.me> dependabot[bot] <support@github.com>

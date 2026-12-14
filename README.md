@@ -124,7 +124,7 @@ Enable HTTPS in the Admin Console. If certificate and key paths are left blank, 
 
 - **Backup** in the Admin Console downloads the SQLite database. The torrent cache is not included. Back up before upgrading.
 - **Restore** uploads and validates a database, then stages it for the next restart.
-- **Upgrading:** schema migration runs automatically on startup and moves playback progress to per-user rows; existing progress is assigned to the torrent owner, or to the oldest administrator when the torrent has no owner. No manual migration is required.
+- **Upgrading:** 0.1.0 is the first stable release and its schema is the baseline: fresh installs are created at the current schema on first startup. Databases from pre-0.1.0 unstable builds are not opened automatically — back up anything you need and start with a fresh data directory. A database created by a newer build is refused rather than downgraded.
 - Updates are read from the project's GitHub releases, which include Linux, macOS, and Windows binaries. Standalone installs can run `ferocast --update-check` at any time; stop the server before running `ferocast --update`, which backs up the database to `ferocast.db.pre-update`, smoke-tests the downloaded binary, and keeps a `.bak` copy of the old binary before replacing it.
 - Stable builds follow stable releases. Unstable builds (published on code-changing pushes to `main`) follow unstable pre-releases, and the channel is detected from the running binary. Pass `--update-channel stable` or `--update-channel unstable` to `--update`/`--update-check` to switch channels explicitly; switching installs the target channel's latest build even if it is a version downgrade.
 - Docker users should rebuild the image rather than self-updating inside the container.

@@ -145,3 +145,9 @@ The HTTP API is versioned independently from the server release. The committed [
 - Only download and share content you are legally allowed to.
 
 See [AGENTS.md](AGENTS.md) for building from source, development setup, tests, and release steps, and [CHANGELOG.md](CHANGELOG.md) for release notes.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
+
+This license covers all versions of Ferocast, including releases and commits made before the license was added.

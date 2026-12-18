@@ -4,7 +4,8 @@
     "title": "ferocast",
     "description": "",
     "license": {
-      "name": ""
+      "name": "MIT",
+      "identifier": "MIT"
     },
     "version": "1.2.0"
   },

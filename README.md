@@ -104,7 +104,7 @@ ferocast [OPTIONS]
 --host <HOST>             Listen address (default: 0.0.0.0)
 --port <PORT>             HTTP port (default: 8090)
 --data-dir <DIR>          Database, cache, and TLS directory (default: OS data dir/ferocast)
---trusted-proxy <IP>      Trust X-Forwarded-For from this proxy; repeatable
+--trusted-proxy <IP>      Trust X-Forwarded-For and X-Forwarded-Proto from this proxy; repeatable
 --open                    Open the web UI in the default browser after startup
 --update-check            Check for an update and exit
 --update                  Apply an available update and exit
@@ -112,7 +112,7 @@ ferocast [OPTIONS]
 --update-url <URL>        Override the GitHub releases API endpoint
 ```
 
-For a reverse proxy deployment, pass `--trusted-proxy` so rate limiting sees the real client address. `--update-url` sets the endpoint for both the CLI and the Admin Console update check.
+For a reverse proxy deployment, pass `--trusted-proxy` so rate limiting sees the real client address and playlist links use the proxy's forwarded scheme (`X-Forwarded-Proto`). `--update-url` sets the endpoint for both the CLI and the Admin Console update check.
 
 ## HTTPS
 

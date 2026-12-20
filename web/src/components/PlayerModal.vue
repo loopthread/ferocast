@@ -150,9 +150,12 @@ const UP_NEXT_SECONDS = 10;
 const upNextVisible = ref(false);
 const upNextLeft = ref(UP_NEXT_SECONDS);
 let upNextTimer: ReturnType<typeof setInterval> | null = null;
+let copiedTimer: ReturnType<typeof setTimeout> | null = null;
 let resumePending = true;
 // Progress isn't saved until the saved position is known, so an early pause can't overwrite it.
 let positionLoaded = false;
+// Incremented whenever the component switches files so stale async responses are ignored.
+let fileGeneration = 0;
 let statsTimer: ReturnType<typeof setInterval> | null = null;
 let progressTimer: ReturnType<typeof setInterval> | null = null;
 let previousFocus: HTMLElement | null = null;
@@ -172,10 +175,10 @@ const RESUME_END_MARGIN_SECS = 30;
 // HTMLMediaElement.HAVE_METADATA; written out because not every DOM implements the constant.
 const HAVE_METADATA = 1;
 
-async function loadSavedPosition() {
+async function loadSavedPosition(generation: number) {
   try {
     const entries = await api<unknown>(`/viewed/${props.hash}`);
-    if (!Array.isArray(entries)) return;
+    if (generation !== fileGeneration || !Array.isArray(entries)) return;
     const entry = entries.find((e) => e?.file_index === props.fileId);
     if (entry && typeof entry.time_code === "number" && entry.time_code >= RESUME_MIN_SECS) {
       savedAt.value = entry.time_code;
@@ -184,7 +187,7 @@ async function loadSavedPosition() {
   } catch {
     // no saved position; play from the start
   } finally {
-    positionLoaded = true;
+    if (generation === fileGeneration) positionLoaded = true;
   }
 }
 
@@ -270,11 +273,11 @@ function onSubtitleChange() {
   applySubtitleSelection();
 }
 
-async function loadSubtitles() {
+async function loadSubtitles(generation = fileGeneration) {
   if (!isVideo(props.path)) return;
   try {
     const data = await api<unknown>(`/subs/${props.hash}/${props.fileId}`);
-    if (!Array.isArray(data)) return;
+    if (generation !== fileGeneration || !Array.isArray(data)) return;
     const tracks = data.filter(
       (t): t is SubtitleTrack =>
         !!t &&
@@ -294,14 +297,47 @@ async function loadSubtitles() {
   }
 }
 
+function clearSlowTimer() {
+  if (slowTimer) clearTimeout(slowTimer);
+  slowTimer = null;
+}
+
+function armSlowTimer() {
+  clearSlowTimer();
+  slow.value = false;
+  slowTimer = setTimeout(() => (slow.value = true), 15000);
+}
+
+function resetFileState() {
+  const generation = ++fileGeneration;
+  ready.value = false;
+  failed.value = false;
+  failure.value = "";
+  copied.value = false;
+  linkHours.value = 0;
+  linkError.value = "";
+  stats.value = null;
+  statsFailed.value = false;
+  savedAt.value = null;
+  resumedAt.value = null;
+  resumePending = true;
+  positionLoaded = false;
+  if (copiedTimer) clearTimeout(copiedTimer);
+  copiedTimer = null;
+  clearUpNext();
+  armSlowTimer();
+  subtitleTracks.value = [];
+  selectedTrack.value = "off";
+  void loadStats(generation);
+  loadSavedPosition(generation);
+  void loadSubtitles(generation);
+}
+
 // The parent reuses this component when the user moves to another file.
 watch(
   () => [props.hash, props.fileId] as const,
   () => {
-    clearUpNext();
-    subtitleTracks.value = [];
-    selectedTrack.value = "off";
-    void loadSubtitles();
+    resetFileState();
   },
 );
 
@@ -328,8 +364,10 @@ function trapFocus(e: KeyboardEvent) {
 
 function onReady() {
   ready.value = true;
+  failed.value = false;
+  failure.value = "";
   slow.value = false;
-  if (slowTimer) clearTimeout(slowTimer);
+  clearSlowTimer();
   applyPlaybackRate();
   loadVolume();
 }
@@ -410,34 +448,42 @@ function onError() {
 // External players can't send the session cookie, so the link carries a
 // short-lived token that only grants this file.
 async function copyLink() {
+  const generation = fileGeneration;
   linkError.value = "";
   let url: string;
+  let expiresInSecs: number;
   try {
     const res = await api<{ url: string; expires_in_secs: number }>("/api/v1/stream-tokens", {
       method: "POST",
       body: JSON.stringify({ hash: props.hash, file_id: props.fileId }),
     });
+    if (generation !== fileGeneration) return;
     url = `${window.location.origin}${res.url}`;
-    linkHours.value = Math.round(res.expires_in_secs / 3600);
+    expiresInSecs = res.expires_in_secs;
   } catch (e: any) {
-    linkError.value = e.message || "Couldn't create a link";
+    if (generation === fileGeneration) linkError.value = e.message || "Couldn't create a link";
     return;
   }
+  linkHours.value = Math.round(expiresInSecs / 3600);
   try {
     await navigator.clipboard.writeText(url);
+    if (generation !== fileGeneration) return;
     copied.value = true;
-    setTimeout(() => (copied.value = false), 2000);
+    if (copiedTimer) clearTimeout(copiedTimer);
+    copiedTimer = setTimeout(() => (copied.value = false), 2000);
   } catch {
-    window.prompt("Copy this link", url);
+    if (generation === fileGeneration) window.prompt("Copy this link", url);
   }
 }
 
-async function loadStats() {
+async function loadStats(generation = fileGeneration) {
   try {
-    stats.value = await api<TorrentStats>(`/api/v1/torrents/${props.hash}/stats`);
+    const next = await api<TorrentStats>(`/api/v1/torrents/${props.hash}/stats`);
+    if (generation !== fileGeneration) return;
+    stats.value = next;
     statsFailed.value = false;
   } catch {
-    statsFailed.value = true;
+    if (generation === fileGeneration) statsFailed.value = true;
   }
 }
 
@@ -528,23 +574,21 @@ onMounted(() => {
   window.addEventListener("keydown", onKey);
   loadPlaybackRate();
   loadVolume();
-  slowTimer = setTimeout(() => (slow.value = true), 15000);
-  loadStats();
+  resetFileState();
   statsTimer = setInterval(() => {
     if (document.visibilityState === "visible") loadStats();
   }, 2000);
   progressTimer = setInterval(() => saveProgress(), 15000);
   window.addEventListener("pagehide", onPageHide);
   document.addEventListener("visibilitychange", onVisibilityChange);
-  loadSavedPosition();
-  void loadSubtitles();
 });
 
 onBeforeUnmount(() => {
   clearUpNext();
   window.removeEventListener("keydown", onKey);
   if (previousFocus?.isConnected) previousFocus.focus();
-  if (slowTimer) clearTimeout(slowTimer);
+  clearSlowTimer();
+  if (copiedTimer) clearTimeout(copiedTimer);
   if (statsTimer) clearInterval(statsTimer);
   if (progressTimer) clearInterval(progressTimer);
   window.removeEventListener("pagehide", onPageHide);

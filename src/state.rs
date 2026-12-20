@@ -18,7 +18,8 @@ pub struct AppState {
     /// Serializes settings writes without blocking settings readers during the
     /// SQLite write itself.
     pub settings_write_lock: Arc<tokio::sync::Mutex<()>>,
-    /// Proxy addresses whose `X-Forwarded-For` header is trusted for rate limiting.
+    /// Proxy addresses whose `X-Forwarded-For` and `X-Forwarded-Proto` headers
+    /// are trusted.
     pub trusted_proxies: Arc<Vec<IpAddr>>,
     /// Release endpoint used by the Admin Console update check. Defaults to the
     /// same value as the CLI's `--update-url` flag.

@@ -478,3 +478,147 @@ describe("PlayerModal up next", () => {
     w.unmount();
   });
 });
+
+describe("PlayerModal file switching", () => {
+  function fakeVideo(video: HTMLVideoElement, duration: number) {
+    let current = 0;
+    let readyState = 0;
+    Object.defineProperty(video, "duration", { value: duration, configurable: true });
+    Object.defineProperty(video, "readyState", {
+      get: () => readyState,
+      set: (value: number) => {
+        readyState = value;
+      },
+      configurable: true,
+    });
+    Object.defineProperty(video, "currentTime", {
+      get: () => current,
+      set: (value: number) => {
+        current = value;
+      },
+      configurable: true,
+    });
+    return {
+      time: () => current,
+      reset: () => {
+        current = 0;
+        readyState = 0;
+      },
+      setReadyState: (value: number) => {
+        readyState = value;
+      },
+    };
+  }
+
+  it("resets the previous file's error and ready state when switching files", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        if (url === "/viewed/h") return json([]);
+        if (url.startsWith("/subs/")) return json([]);
+        return json({ peers: 0, seeds: 0 });
+      }),
+    );
+    const w = mount(PlayerModal, { props: { hash: "h", fileId: 1, path: "a.mp4" } });
+    await flushPromises();
+    const video = w.find("video");
+    Object.defineProperty(video.element, "error", { value: { code: 4 }, configurable: true });
+    await video.trigger("error");
+    expect(w.text()).toContain("Your browser can't play this format");
+
+    await w.setProps({ fileId: 2, path: "b.mp4" });
+    await flushPromises();
+    expect(w.text()).not.toContain("Your browser can't play this format");
+
+    await video.trigger("error");
+    expect(w.text()).toContain("Your browser can't play this format");
+    await video.trigger("canplay");
+    expect(w.text()).not.toContain("Your browser can't play this format");
+    w.unmount();
+  });
+
+  it("loads the next file's saved position, subtitles, and stats", async () => {
+    let peers = 1;
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url === "/viewed/h") {
+        return json([
+          { hash: "h", file_index: 1, time_code: 120 },
+          { hash: "h", file_index: 2, time_code: 300 },
+        ]);
+      }
+      if (url === "/subs/h/1") {
+        return json([{ index: 2, name: "a.eng.srt", lang: "en", url: "/subs/h/1?track=2" }]);
+      }
+      if (url === "/subs/h/2") {
+        return json([{ index: 5, name: "b.eng.srt", lang: "en", url: "/subs/h/2?track=5" }]);
+      }
+      return json({ peers, seeds: 0 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const w = mount(PlayerModal, { props: { hash: "h", fileId: 1, path: "a.mp4" } });
+    await flushPromises();
+    const video = w.find("video");
+    const state = fakeVideo(video.element as HTMLVideoElement, 600);
+    state.setReadyState(1);
+    await video.trigger("loadedmetadata");
+    expect(state.time()).toBe(120);
+    expect(w.text()).toContain("Resumed at 2:00");
+    expect(w.text()).toContain("Peers: 1");
+    expect(w.find("select").findAll("option").map((o) => o.text())).toEqual([
+      "Off",
+      "EN · a.eng.srt",
+    ]);
+
+    peers = 2;
+    state.reset();
+    await w.setProps({ fileId: 2, path: "b.mp4" });
+    await flushPromises();
+    expect(state.time()).toBe(0);
+    expect(w.text()).not.toContain("Resumed at");
+    expect(w.text()).toContain("Peers: 2");
+    expect(w.find("select").findAll("option").map((o) => o.text())).toEqual([
+      "Off",
+      "EN · b.eng.srt",
+    ]);
+    expect(fetchMock.mock.calls.filter(([url]) => url === "/viewed/h")).toHaveLength(2);
+    expect(fetchMock.mock.calls.some(([url]) => url === "/subs/h/2")).toBe(true);
+
+    state.setReadyState(1);
+    await video.trigger("loadedmetadata");
+    expect(state.time()).toBe(300);
+    expect(w.text()).toContain("Resumed at 5:00");
+    w.unmount();
+  });
+
+  it("ignores a stale saved position response from the previous file", async () => {
+    let resolveFirst: (r: Response) => void = () => {};
+    const firstViewed = new Promise<Response>((resolve) => (resolveFirst = resolve));
+    let viewedCalls = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        if (url === "/viewed/h") {
+          viewedCalls += 1;
+          if (viewedCalls === 1) return firstViewed;
+          return json([{ hash: "h", file_index: 2, time_code: 300 }]);
+        }
+        if (url.startsWith("/subs/")) return json([]);
+        return json({ peers: 0, seeds: 0 });
+      }),
+    );
+    const w = mount(PlayerModal, { props: { hash: "h", fileId: 1, path: "a.mp4" } });
+    await flushPromises();
+    const video = w.find("video");
+    const state = fakeVideo(video.element as HTMLVideoElement, 600);
+    state.setReadyState(1);
+    await w.setProps({ fileId: 2, path: "b.mp4" });
+    await flushPromises();
+    await video.trigger("loadedmetadata");
+    expect(state.time()).toBe(300);
+
+    resolveFirst(json([{ hash: "h", file_index: 1, time_code: 120 }]));
+    await flushPromises();
+    expect(state.time()).toBe(300);
+    w.unmount();
+  });
+});

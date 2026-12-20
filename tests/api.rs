@@ -30,11 +30,9 @@ async fn app_with_proxies(
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let db = std::env::temp_dir().join(format!(
-        "ferocast-test-{}-{}.db",
-        nanos,
-        uuid::Uuid::new_v4()
-    ));
+    let db = std::env::temp_dir()
+        .join(format!("ferocast-test-{}-{}", nanos, uuid::Uuid::new_v4()))
+        .join("ferocast.db");
     let storage = Arc::new(Storage::new(&db).await.unwrap());
     storage
         .create_user("admin", &hash_password("admin").unwrap(), "admin")
@@ -956,6 +954,39 @@ async fn admin_restore_stages_a_validated_backup() {
 }
 
 #[tokio::test]
+async fn admin_restore_accepts_uploads_larger_than_the_default_body_limit() {
+    let (app, storage) = app_with(AppSettings::default()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let source = Storage::new(&dir.path().join("source.db")).await.unwrap();
+    // Make the backup exceed Axum's 2 MB default body limit.
+    source
+        .set_setting("large", &"x".repeat(3 * 1024 * 1024))
+        .await
+        .unwrap();
+    let backup_path = dir.path().join("backup.db");
+    source.backup_to(&backup_path).await.unwrap();
+    let bytes = tokio::fs::read(&backup_path).await.unwrap();
+    assert!(bytes.len() > 2 * 1024 * 1024);
+    let (content_type, body) = multipart_file(&bytes);
+
+    let res = app
+        .oneshot(
+            Request::builder()
+                .header("authorization", AUTH_HEADER)
+                .method("POST")
+                .uri("/api/v1/admin/restore")
+                .header("content-type", content_type)
+                .body(Body::from(body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(storage.data_dir().join("ferocast.restore.db").exists());
+    let _ = tokio::fs::remove_file(storage.data_dir().join("ferocast.restore.db")).await;
+}
+
+#[tokio::test]
 async fn continue_watching_resolves_the_resume_file() {
     let app = app().await;
     let add = |link: &str| {
@@ -1496,6 +1527,53 @@ async fn auth_signup_login() {
 }
 
 #[tokio::test]
+async fn concurrent_duplicate_account_creation_returns_conflict() {
+    let settings = AppSettings {
+        allow_signup: true,
+        ..AppSettings::default()
+    };
+    let proxy = std::net::IpAddr::from([127, 0, 0, 1]);
+    let (app, _) = app_with_proxies(settings, vec![proxy]).await;
+
+    let signup = |app: axum::Router| async move {
+        app.oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/auth/signup")
+                .header("x-forwarded-for", "10.0.0.9")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    r#"{"username":"concurrent-signup","password":"secret123"}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+        .status()
+    };
+    let (first, second) = tokio::join!(signup(app.clone()), signup(app.clone()));
+    let mut statuses = [first.as_u16(), second.as_u16()];
+    statuses.sort_unstable();
+    assert_eq!(statuses, [201, 409]);
+
+    let add = |app: axum::Router| async move {
+        app.oneshot(json_req(
+            "POST",
+            "/api/v1/auth/users",
+            "test-admin-token",
+            r#"{"username":"concurrent-add","password":"secret123"}"#,
+        ))
+        .await
+        .unwrap()
+        .status()
+    };
+    let (first, second) = tokio::join!(add(app.clone()), add(app.clone()));
+    let mut statuses = [first.as_u16(), second.as_u16()];
+    statuses.sort_unstable();
+    assert_eq!(statuses, [201, 409]);
+}
+
+#[tokio::test]
 async fn signup_disabled_by_default() {
     let app = app().await;
     let res = app
@@ -1528,6 +1606,47 @@ async fn signup_disabled_by_default() {
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn concurrent_duplicate_media_creation_is_idempotent() {
+    let app = app().await;
+    let create = |app: axum::Router| async move {
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/media")
+                    .header("authorization", AUTH_HEADER)
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"tmdb_id":55555,"media_type":"movie","title":"Concurrent"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = res.status().as_u16();
+        let item = body_json(res).await;
+        (status, item["id"].as_str().unwrap().to_string())
+    };
+    let mut tasks = Vec::new();
+    for _ in 0..8 {
+        let app = app.clone();
+        tasks.push(tokio::spawn(async move { create(app).await }));
+    }
+    let mut ids = std::collections::HashSet::new();
+    let mut created = 0;
+    for task in tasks {
+        let (status, id) = task.await.unwrap();
+        assert!(status == 200 || status == 201, "unexpected status {status}");
+        if status == 201 {
+            created += 1;
+        }
+        ids.insert(id);
+    }
+    assert_eq!(created, 1);
+    assert_eq!(ids.len(), 1);
 }
 
 #[tokio::test]
@@ -2045,6 +2164,135 @@ async fn playlist_entries_use_stream_tokens_not_session() {
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::NOT_FOUND);
+}
+
+async fn add_playlist_torrent(app: &axum::Router, link: &str) -> String {
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .header("authorization", AUTH_HEADER)
+                .method("POST")
+                .uri("/api/v1/torrents")
+                .header("content-type", "application/json")
+                .body(Body::from(serde_json::json!({ "link": link }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let body = http_body_util::BodyExt::collect(res.into_body())
+        .await
+        .unwrap()
+        .to_bytes();
+    serde_json::from_slice::<serde_json::Value>(&body).unwrap()["hash"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+async fn response_text(res: axum::response::Response) -> String {
+    let body = http_body_util::BodyExt::collect(res.into_body())
+        .await
+        .unwrap()
+        .to_bytes();
+    String::from_utf8(body.to_vec()).unwrap()
+}
+
+#[tokio::test]
+async fn playlist_uses_https_for_tls_and_trusted_proxy_requests() {
+    let app = app().await;
+    let hash = add_playlist_torrent(&app, "magnet:?xt=urn:btih:playlistscheme").await;
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .header("authorization", AUTH_HEADER)
+                .header("host", "media.example:8090")
+                .uri(format!("/playlist/{hash}.m3u"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let text = response_text(res).await;
+    assert!(text.contains(&format!("http://media.example:8090/stream/{hash}/1?token=")));
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .extension(ferocast::auth::TlsRequest)
+                .header("authorization", AUTH_HEADER)
+                .header("host", "media.example:8091")
+                .uri(format!("/playlist/{hash}.m3u"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let text = response_text(res).await;
+    assert!(text.contains(&format!(
+        "https://media.example:8091/stream/{hash}/1?token="
+    )));
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .header("authorization", AUTH_HEADER)
+                .uri(format!("/playlist/{hash}.m3u.m3u"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+
+    let proxy = std::net::IpAddr::from([127, 0, 0, 1]);
+    let (behind_proxy, _) = app_with_proxies(AppSettings::default(), vec![proxy]).await;
+    let proxied_hash =
+        add_playlist_torrent(&behind_proxy, "magnet:?xt=urn:btih:playlistproxy").await;
+    let res = behind_proxy
+        .clone()
+        .oneshot(
+            Request::builder()
+                .header("authorization", AUTH_HEADER)
+                .header("host", "media.example")
+                .header("x-forwarded-proto", "https")
+                .uri("/playlist/all.m3u")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let text = response_text(res).await;
+    assert!(text.contains(&format!(
+        "https://media.example/stream/{proxied_hash}/1?token="
+    )));
+
+    let (direct, _) = app_with(AppSettings::default()).await;
+    let direct_hash = add_playlist_torrent(&direct, "magnet:?xt=urn:btih:playlistuntrusted").await;
+    let res = direct
+        .oneshot(
+            Request::builder()
+                .header("authorization", AUTH_HEADER)
+                .header("host", "media.example")
+                .header("x-forwarded-proto", "https")
+                .uri("/playlist/all.m3u")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let text = response_text(res).await;
+    assert!(text.contains(&format!(
+        "http://media.example/stream/{direct_hash}/1?token="
+    )));
 }
 
 #[tokio::test]

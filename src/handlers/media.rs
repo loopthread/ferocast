@@ -210,6 +210,32 @@ pub struct CreateMediaReq {
     pub rating: Option<f64>,
 }
 
+async fn existing_media_response(
+    state: &AppState,
+    existing: SavedMedia,
+) -> (StatusCode, Json<MediaItem>) {
+    let raw_links = state.storage.list_links(&existing.id).await;
+    let links = torrent_infos(state, raw_links).await;
+    (
+        StatusCode::OK,
+        Json(MediaItem {
+            id: existing.id,
+            user_id: existing.user_id,
+            tmdb_id: existing.tmdb_id,
+            media_type: existing.media_type,
+            title: existing.title,
+            overview: existing.overview,
+            poster: existing.poster,
+            backdrop: existing.backdrop,
+            year: existing.year,
+            rating: existing.rating,
+            tags: existing.tags,
+            created_at: existing.created_at,
+            linked_torrents: links,
+        }),
+    )
+}
+
 #[utoipa::path(post, path = "/api/v1/media", request_body = CreateMediaReq, responses((status = 201, body = MediaItem), (status = 200, body = MediaItem)), security(("bearerAuth" = [])))]
 pub async fn create(
     State(state): State<AppState>,
@@ -222,26 +248,7 @@ pub async fn create(
         .get_media_by_tmdb(&u, req.tmdb_id, &req.media_type)
         .await
     {
-        let raw_links = state.storage.list_links(&existing.id).await;
-        let links = torrent_infos(&state, raw_links).await;
-        return Ok((
-            StatusCode::OK,
-            Json(MediaItem {
-                id: existing.id,
-                user_id: existing.user_id,
-                tmdb_id: existing.tmdb_id,
-                media_type: existing.media_type,
-                title: existing.title,
-                overview: existing.overview,
-                poster: existing.poster,
-                backdrop: existing.backdrop,
-                year: existing.year,
-                rating: existing.rating,
-                tags: existing.tags,
-                created_at: existing.created_at,
-                linked_torrents: links,
-            }),
-        ));
+        return Ok(existing_media_response(&state, existing).await);
     }
     let id = uuid::Uuid::new_v4().to_string();
     let saved = SavedMedia {
@@ -258,11 +265,19 @@ pub async fn create(
         tags: String::new(),
         created_at: 0,
     };
-    let saved = state
-        .storage
-        .create_media(&saved)
-        .await
-        .map_err(ServiceError::Internal)?;
+    let saved = match state.storage.create_media(&saved).await {
+        Ok(saved) => saved,
+        Err(e) => {
+            if let Some(existing) = state
+                .storage
+                .get_media_by_tmdb(&u, req.tmdb_id, &req.media_type)
+                .await
+            {
+                return Ok(existing_media_response(&state, existing).await);
+            }
+            return Err(ServiceError::Internal(e));
+        }
+    };
     Ok((
         StatusCode::CREATED,
         Json(MediaItem {

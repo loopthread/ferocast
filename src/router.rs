@@ -1,5 +1,6 @@
 use axum::{
     Router,
+    extract::DefaultBodyLimit,
     routing::{delete, get, post, put},
 };
 
@@ -7,6 +8,9 @@ use crate::auth;
 use crate::handlers;
 use crate::state::AppState;
 use utoipa::OpenApi;
+
+/// Room for multipart boundaries and part headers around a maximum-size backup.
+const RESTORE_BODY_LIMIT_OVERHEAD: usize = 1024 * 1024;
 
 pub fn build(state: AppState) -> Router {
     let public = Router::new()
@@ -82,7 +86,12 @@ pub fn build(state: AppState) -> Router {
         )
         .route("/api/v1/updates/check", get(handlers::admin::check_updates))
         .route("/api/v1/admin/backup", get(handlers::admin::backup))
-        .route("/api/v1/admin/restore", post(handlers::admin::restore))
+        .route(
+            "/api/v1/admin/restore",
+            post(handlers::admin::restore).layer(DefaultBodyLimit::max(
+                crate::backup::MAX_BACKUP_BYTES as usize + RESTORE_BODY_LIMIT_OVERHEAD,
+            )),
+        )
         .route(
             "/api/v1/tmdb/settings",
             get(handlers::tmdb::get).put(handlers::tmdb::set),

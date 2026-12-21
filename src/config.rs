@@ -51,8 +51,8 @@ pub struct Args {
     #[arg(long)]
     pub data_dir: Option<String>,
 
-    /// Address of a reverse proxy whose X-Forwarded-For header is trusted for
-    /// rate limiting. Repeat for multiple proxies.
+    /// Address of a reverse proxy whose X-Forwarded-For and X-Forwarded-Proto
+    /// headers are trusted. Repeat for multiple proxies.
     #[arg(long = "trusted-proxy", value_name = "IP")]
     pub trusted_proxy: Vec<IpAddr>,
 

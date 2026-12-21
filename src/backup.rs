@@ -56,6 +56,15 @@ pub fn validate(path: &Path) -> Result<(), String> {
     if integrity != "ok" {
         return Err("backup failed its integrity check".into());
     }
+    let version: i64 = conn
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .map_err(|e| format!("cannot read backup schema version: {e}"))?;
+    if version != crate::storage::SCHEMA_VERSION {
+        return Err(format!(
+            "backup schema version {version} does not match this build's schema version ({})",
+            crate::storage::SCHEMA_VERSION
+        ));
+    }
     let mut stmt = conn
         .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
         .map_err(|e| format!("cannot read backup schema: {e}"))?;
@@ -156,8 +165,16 @@ pub fn apply_pending(data_dir: &Path) -> Result<bool, String> {
     if let Err(e) = validate(&pending) {
         let rejected: PathBuf = data_dir.join("ferocast.restore.invalid.db");
         let _ = fs::remove_file(&rejected);
-        let _ = fs::rename(&pending, &rejected);
-        return Err(format!("staged restore was not applied: {e}"));
+        if let Err(rename_err) = fs::rename(&pending, &rejected) {
+            return Err(format!(
+                "staged restore is invalid ({e}) and could not be set aside: {rename_err}"
+            ));
+        }
+        tracing::warn!(
+            "staged restore was not applied and was set aside as {}: {e}",
+            rejected.display()
+        );
+        return Ok(false);
     }
     swap(data_dir, &pending)?;
     Ok(true)
@@ -230,6 +247,8 @@ mod tests {
                  INSERT INTO settings VALUES ('marker', 'restored');",
             )
             .unwrap();
+            conn.pragma_update(None, "user_version", crate::storage::SCHEMA_VERSION)
+                .unwrap();
         }
         let pending = dir.path().join(PENDING_RESTORE_FILE);
         fs::copy(&db, &pending).unwrap();
@@ -243,5 +262,52 @@ mod tests {
             })
             .unwrap();
         assert_eq!(value, "restored");
+    }
+
+    fn write_minimal_backup(path: &Path, schema_version: i64) {
+        let conn = Connection::open(path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             CREATE TABLE torrents (hash TEXT PRIMARY KEY);
+             CREATE TABLE viewed (hash TEXT, file_index INTEGER);
+             CREATE TABLE users (username TEXT PRIMARY KEY, password TEXT, role TEXT);
+             CREATE TABLE sessions (token TEXT PRIMARY KEY, username TEXT);
+             CREATE TABLE media_items (id TEXT PRIMARY KEY);
+             CREATE TABLE tmdb_cache (key TEXT PRIMARY KEY);
+             CREATE TABLE torrent_links (id TEXT PRIMARY KEY);",
+        )
+        .unwrap();
+        conn.pragma_update(None, "user_version", schema_version)
+            .unwrap();
+    }
+
+    #[test]
+    fn rejects_backups_from_incompatible_schema_versions() {
+        let dir = tempfile::tempdir().unwrap();
+        let current = crate::storage::SCHEMA_VERSION;
+        let current_path = dir.path().join("current.db");
+        write_minimal_backup(&current_path, current);
+        assert!(validate(&current_path).is_ok());
+
+        for version in [current - 1, current + 1] {
+            let path = dir.path().join(format!("v{version}.db"));
+            write_minimal_backup(&path, version);
+            let err = validate(&path).unwrap_err();
+            assert!(err.contains("schema version"), "{err}");
+        }
+    }
+
+    #[test]
+    fn sets_aside_an_invalid_staged_restore_and_keeps_starting() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("ferocast.db");
+        fs::write(&db, b"existing database marker").unwrap();
+        let pending = dir.path().join(PENDING_RESTORE_FILE);
+        fs::write(&pending, b"not a sqlite database").unwrap();
+
+        assert!(!apply_pending(dir.path()).unwrap());
+        assert!(!pending.exists());
+        assert!(dir.path().join("ferocast.restore.invalid.db").exists());
+        assert_eq!(fs::read(&db).unwrap(), b"existing database marker");
     }
 }

@@ -68,11 +68,12 @@ pub async fn add(
     let hash = hash_password_blocking(&req.password)
         .await
         .map_err(ServiceError::Internal)?;
-    state
-        .storage
-        .create_user(&username, &hash, "user")
-        .await
-        .map_err(ServiceError::Internal)?;
+    if let Err(e) = state.storage.create_user(&username, &hash, "user").await {
+        if state.storage.user_exists(&username).await {
+            return Err(ServiceError::Conflict("username is taken".into()));
+        }
+        return Err(ServiceError::Internal(e));
+    }
     Ok((
         StatusCode::CREATED,
         Json(UserView {
@@ -354,11 +355,13 @@ pub async fn signup(
     let hash = hash_password_blocking(&req.password)
         .await
         .map_err(ServiceError::Internal)?;
-    state
-        .storage
-        .create_user(&username, &hash, "user")
-        .await
-        .map_err(ServiceError::Internal)?;
+    if let Err(e) = state.storage.create_user(&username, &hash, "user").await {
+        if state.storage.user_exists(&username).await {
+            record_failure(&key);
+            return Err(ServiceError::Conflict("username is taken".into()));
+        }
+        return Err(ServiceError::Internal(e));
+    }
     let token = uuid::Uuid::new_v4().to_string();
     let expires = (std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

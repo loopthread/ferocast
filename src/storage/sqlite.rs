@@ -63,7 +63,7 @@ fn query_hashes(
 /// databases are created at this version (see `init_schema`). Bump it only
 /// together with an ordered migration step in `migrate_schema` that
 /// upgrades the previous version; versions with no step are refused.
-const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 2;
 
 /// Reads a setting without creating, migrating, or locking the database for
 /// writes. The updater uses this so `--update-check` can honor proxy settings

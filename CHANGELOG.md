@@ -4,6 +4,13 @@ All notable changes to Ferocast are documented here.
 
 ## Unreleased
 
+## [0.1.1](https://github.com/loopthread/ferocast/compare/v0.1.0...v0.1.1) (2026-12-21)
+
+
+### Bug Fixes
+
+* address audit findings across backend and player ([#50](https://github.com/loopthread/ferocast/issues/50)) ([a72104c](https://github.com/loopthread/ferocast/commit/a72104c1fc379f9816cdc211115f0da878f1bd37))
+
 ## 0.1.0 (2026-12-14)
 
 Initial public release: a self-hosted media library and BitTorrent streamer —
